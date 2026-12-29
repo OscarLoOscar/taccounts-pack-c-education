@@ -664,6 +664,197 @@ function translateVerbTokens(tokens) {
     return out;
   }
 
+  // Pack C — education / tuition commands (canonical verb: education)
+  // NOTE: out[i] replaces tokens[i]; to insert an action before an existing
+  // argument we merge it into the replacement for that same token.
+  const educationVerbs = [
+    '教育', '學費', '學費單', '收據核對', '催繳', '點名', '請假', '補堂',
+    '家長對帳單', '時間表', '學生', '課程', '班別', '報讀', '導師', '家長通知',
+  ];
+  if (educationVerbs.includes(verb)) {
+    out[0] = 'education';
+    const sub = tokens[1] ?? '';
+    const merge = (index, word) => {
+      out[index] = tokens[index] !== undefined ? `${word} ${tokens[index]}` : word;
+    };
+    if (verb === '學費' || verb === '學費單' || verb === '教育') {
+      const actions = {
+        清單: 'list',
+        出單: 'generate',
+        產生: 'generate',
+        睇: 'show',
+        顯示: 'show',
+        催繳: 'overdue',
+        提醒: 'remind',
+        排隊: 'remind',
+        收據: 'receipt',
+        掃描: 'receipt',
+        確認: 'receipt-confirm',
+        拒絕: 'receipt-reject',
+        通知清單: 'notification-list',
+        已發: 'sent',
+        時間表: 'timetable',
+        學生清單: 'student-list',
+        課程清單: 'course-list',
+        班別清單: 'class-list',
+        報讀: 'enroll',
+        點名: 'attendance',
+        補堂: 'makeup-list',
+        請假: 'leave',
+        家長對帳單: 'statement',
+        上堂提醒: 'class-remind',
+        說明: 'help',
+        幫助: 'help',
+      };
+      if (tokens[1] !== undefined && actions[sub]) out[1] = actions[sub];
+      return out;
+    }
+    if (verb === '收據核對') {
+      const actions = {
+        掃描: 'receipt',
+        接收: 'receipt',
+        清單: 'receipt-list',
+        確認: 'receipt-confirm',
+        拒絕: 'receipt-reject',
+        配單: 'receipt-attach',
+        配對: 'receipt-attach',
+      };
+      if (tokens[1] === undefined) return out;
+      if (actions[sub]) {
+        out[1] = actions[sub];
+        out[2] = null;
+      } else {
+        merge(1, 'receipt');
+      }
+      return out;
+    }
+    if (verb === '催繳') {
+      if (tokens[1] === undefined) return out;
+      if (sub === '排隊' || sub === '提醒') {
+        out[1] = 'remind';
+        out[2] = null;
+      } else if (sub === '訊息' || sub === '清單') {
+        out[1] = 'overdue';
+        out[2] = null;
+      } else {
+        merge(1, 'overdue');
+      }
+      return out;
+    }
+    if (verb === '點名') {
+      if (tokens[1] === undefined) return out;
+      if (sub === '統計') {
+        out[1] = tokens[2] !== undefined ? `attendance-summary ${tokens[2]}` : 'attendance-summary';
+        out[2] = tokens[2] !== undefined ? '' : null;
+      } else if (sub === '清單' || sub === '紀錄') {
+        out[1] = 'attendance-list';
+        out[2] = null;
+      } else {
+        merge(1, 'attendance');
+      }
+      return out;
+    }
+    if (verb === '請假') {
+      if (tokens[1] !== undefined) merge(1, 'leave');
+      return out;
+    }
+    if (verb === '補堂') {
+      if (tokens[1] === undefined) return out;
+      const actions = {
+        清單: 'makeup-list',
+        安排: 'makeup-schedule',
+        新增: 'makeup-schedule',
+        完成: 'makeup-complete',
+        取消: 'makeup-cancel',
+      };
+      if (actions[sub]) {
+        out[1] = tokens[2] !== undefined ? `${actions[sub]} ${tokens[2]}` : actions[sub];
+        out[2] = tokens[2] !== undefined ? '' : null;
+      } else {
+        merge(1, 'makeup-list');
+      }
+      return out;
+    }
+    if (verb === '家長對帳單') {
+      if (tokens[1] !== undefined) merge(1, 'statement');
+      return out;
+    }
+    if (verb === '時間表') {
+      if (tokens[1] !== undefined) merge(1, 'timetable');
+      return out;
+    }
+    if (verb === '學生') {
+      if (tokens[1] === undefined) return out;
+      const actions = {
+        清單: 'student-list',
+        新增: 'student-add',
+        睇: 'student-show',
+        顯示: 'student-show',
+      };
+      const action = actions[sub] ?? 'student-list';
+      if (tokens[2] !== undefined && sub !== '清單') {
+        out[1] = `${action} ${tokens[2]}`;
+        out[2] = '';
+      } else {
+        out[1] = action;
+        out[2] = null;
+      }
+      return out;
+    }
+    if (verb === '課程') {
+      if (tokens[1] === undefined) return out;
+      const action = sub === '新增' ? 'course-add' : 'course-list';
+      if (tokens[2] !== undefined && sub === '新增') {
+        out[1] = `course-add ${tokens[2]}`;
+        out[2] = '';
+      } else {
+        out[1] = action;
+        out[2] = null;
+      }
+      return out;
+    }
+    if (verb === '班別') {
+      if (tokens[1] === undefined) return out;
+      const action = sub === '新增' ? 'class-add' : 'class-list';
+      if (tokens[2] !== undefined && sub === '新增') {
+        out[1] = `class-add ${tokens[2]}`;
+        out[2] = '';
+      } else {
+        out[1] = action;
+        out[2] = null;
+      }
+      return out;
+    }
+    if (verb === '報讀') {
+      if (tokens[1] !== undefined) merge(1, 'enroll');
+      return out;
+    }
+    if (verb === '家長通知') {
+      if (tokens[1] === undefined) return out;
+      if (sub === '已發' && tokens[2] !== undefined) {
+        out[1] = `sent ${tokens[2]}`;
+        out[2] = '';
+      } else {
+        out[1] = sub === '已發' ? 'sent' : 'notification-list';
+        out[2] = null;
+      }
+      return out;
+    }
+    if (verb === '導師') {
+      if (tokens[1] === undefined) return out;
+      const action = sub === '新增' ? 'tutor-add' : 'tutor-list';
+      if (tokens[2] !== undefined && sub === '新增') {
+        out[1] = `tutor-add ${tokens[2]}`;
+        out[2] = '';
+      } else {
+        out[1] = action;
+        out[2] = null;
+      }
+      return out;
+    }
+    return out;
+  }
+
   const mapped = VERB_MAP[verb];
   if (!mapped) return null;
   out[0] = mapped;
@@ -696,5 +887,29 @@ export function normalizeCommandText(input) {
     if (token.quoted && replacement !== '') return null;
     return replacement;
   });
-  return prefix + rebuild(body, tokens, replacements);
+  // Single-word education verbs get their default action appended.
+  let suffix = '';
+  if (tokens.length === 1) {
+    const defaults = {
+      催繳: ' overdue',
+      學費: ' list',
+      學費單: ' list',
+      教育: ' help',
+      收據核對: ' receipt',
+      點名: ' attendance-list',
+      請假: ' leave',
+      補堂: ' makeup-list',
+      家長對帳單: ' statement',
+      時間表: ' timetable',
+      學生: ' student-list',
+      課程: ' course-list',
+      班別: ' class-list',
+      報讀: ' enroll',
+      導師: ' tutor-list',
+      家長通知: ' notification-list',
+    };
+    suffix = defaults[tokens[0].text] ?? '';
+  }
+  const rebuilt = prefix + rebuild(body, tokens, replacements) + suffix;
+  return replacements.includes('') ? rebuilt.replace(/[ \t]+$/, '') : rebuilt;
 }

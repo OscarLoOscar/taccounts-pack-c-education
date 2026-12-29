@@ -28,6 +28,10 @@ import {
   isGoodsReceiptCaption,
 } from './lib/goods-receipt-commands.mjs';
 import { createRenewalCommands } from './lib/renewal-commands.mjs';
+import {
+  createEducationCommands,
+  isEducationReceiptCaption,
+} from './lib/education-commands.mjs';
 import { createFileCommands } from './lib/file-commands.mjs';
 import { createRecurringCommands } from './lib/recurring-commands.mjs';
 import { createReadCommands } from './lib/read-commands.mjs';
@@ -226,6 +230,7 @@ const RECOGNIZED_COMMANDS = new Set([
   'match',
   'tenant',
   'renewal',
+  'education',
   'accounts',
   'party',
   'bill',
@@ -1168,6 +1173,15 @@ Detail
 🧾 會計
 報價、發票、收據、供應商單、收支、分錄、期初、報表、月結、銀行 CSV、PDF、雲端。
 （指令有冇 / 都得；收據相片回 要 仍有效。）
+
+🎓 教育／課程管理
+/學費 清單 [YYYY-MM]｜/學費 出單 YYYY-MM｜/學費 睇 <發票號>
+/學費 催繳｜/學費 提醒
+影相 caption 打「學費收據」→ 收據核對；/收據核對 確認 <編號>｜配單｜拒絕
+/點名 <班別> <日期> <學生:present|absent|late|leave>
+/請假 <報讀編號> <日期>；/補堂 安排｜清單｜完成｜取消
+/家長對帳單 <學生> <YYYY-MM>；/時間表 [班別]
+/學生 清單｜/報讀 <學生> <課程> [班別]；/教育 說明
 
 🔧 只限指令列（唔喺 WhatsApp 提供）
 建立／修改：報價 重編號、發票 按版本開立、發票／供應商單 作廢、退款單 開立／核銷／取消核銷／作廢、供應商單 新增、收支 新增／確認、分錄 新增／沖銷、期初 設定／確認／匯入／範本、月結 結帳、年結 結帳、對數 匯入／自動配對／人手配對、用戶 設職級／邀請／撤銷／停用／啟用
@@ -2863,6 +2877,21 @@ const {
   errorMessage,
   currentCompanyCode,
   chatTarget,
+  DEFAULT_ACCOUNT_ID,
+});
+
+const {
+  handleEducationCommand,
+  handleReceiptPhoto: handleEducationReceiptPhoto,
+  startEducationScheduler,
+} = createEducationCommands({
+  runAcc,
+  sendWhatsAppMedia,
+  sendWhatsAppText,
+  chatTarget,
+  currentCompanyCode,
+  log,
+  errorMessage,
   DEFAULT_ACCOUNT_ID,
 });
 
@@ -4925,6 +4954,7 @@ export default definePluginEntry({
     try {
       startRecurringScheduler();
       startRenewalScheduler();
+      startEducationScheduler();
     } catch (error) {
       log(`recurring init error: ${errorMessage(error)}`);
     }
@@ -5102,6 +5132,54 @@ export default definePluginEntry({
             (mediaEvent || inboundImage) &&
             groupActor?.found
           ) {
+            if (inboundImage && isEducationReceiptCaption(body)) {
+              // 學費收據相片（家長／任何已授權成員）→ 學費收據核對待確認。
+              uploadIntakePending += 1;
+              const accountId = ctx?.accountId ?? DEFAULT_ACCOUNT_ID;
+              void enqueue(async () => {
+                try {
+                  const imagePath = inboundImagePathFromEvent(
+                    body,
+                    event,
+                    ctx,
+                  );
+                  const result = await handleEducationReceiptPhoto({
+                    company: groupActor.company,
+                    imagePath,
+                    target: groupId,
+                    accountId,
+                    actorUserId: sender ? `+${sender}` : null,
+                  });
+                  await sendWhatsAppText({
+                    target: groupId,
+                    text: result.text,
+                    accountId,
+                  });
+                } catch (error) {
+                  log(
+                    `education receipt group error group=${groupId}: ${errorMessage(
+                      error,
+                    )}`,
+                  );
+                  try {
+                    await sendWhatsAppText({
+                      target: groupId,
+                      text: '學費收據處理失敗，請稍後再試。',
+                      accountId,
+                    });
+                  } catch {
+                    // Best-effort reply.
+                  }
+                } finally {
+                  uploadIntakePending = Math.max(
+                    0,
+                    uploadIntakePending - 1,
+                  );
+                  flushUploadBatchCards();
+                }
+              });
+              return { handled: true };
+            }
             if (
               inboundImage &&
               isGoodsReceiptCaption(body) &&
@@ -5494,6 +5572,46 @@ export default definePluginEntry({
             );
             log(
               `renewal command sender=${sender || '-'} group=${currentGroupId(ctx, event) || '-'}`,
+            );
+            return {
+              handled: true,
+              ...(result?.text
+                ? { text: `${replyCompanyPrefix}${result.text}` }
+                : {}),
+            };
+          }
+
+          if (verb === 'education') {
+            if (!effectiveAllowed) {
+              if (isGroup && !groupAuthorized && privileged) {
+                return {
+                  handled: true,
+                  text: '此群組未授權，請先喺群組打 /授權群組。',
+                };
+              }
+              return { handled: true };
+            }
+            if (!companyAdmin && !accountingAdmin && !reportReader) {
+              return {
+                handled: true,
+                text: '⛔ 你嘅 role 唔可以用教育指令。',
+              };
+            }
+            const result = await handleEducationCommand(
+              commandBody,
+              ctx,
+              event,
+              {
+                company: commandCompany,
+                isGroup,
+                groupId,
+                companyAdmin,
+                accountingAdmin,
+                reportReader,
+              },
+            );
+            log(
+              `education command sender=${sender || '-'} group=${currentGroupId(ctx, event) || '-'}`,
             );
             return {
               handled: true,
@@ -6353,6 +6471,35 @@ export default definePluginEntry({
 
         if (!effectiveAllowed) {
           return { handled: true };
+        }
+
+        if (imageMessage && isEducationReceiptCaption(body)) {
+          return enqueue(async () => {
+            try {
+              const company = await currentCompanyCode();
+              const imagePath = inboundImagePathFromEvent(
+                body,
+                event,
+                ctx,
+              );
+              const result = await handleEducationReceiptPhoto({
+                company,
+                imagePath,
+                target: chatTarget(ctx, event),
+                accountId: ctx?.accountId ?? DEFAULT_ACCOUNT_ID,
+                actorUserId: sender ? `+${sender}` : null,
+              });
+              return { handled: true, reply: { text: result.text } };
+            } catch (error) {
+              log(
+                `education receipt photo error: ${errorMessage(error)}`,
+              );
+              return {
+                handled: true,
+                reply: { text: '學費收據處理失敗，請稍後再試。' },
+              };
+            }
+          });
         }
 
         if (!isOwner(ctx)) {
