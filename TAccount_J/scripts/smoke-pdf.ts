@@ -18,6 +18,11 @@ import {
   buildJournalLogicView,
   buildProfitabilityView,
 } from "../src/server/pdf/report-templates";
+import {
+  renderParentStatementHtml,
+  renderTimetableHtml,
+  renderTuitionInvoiceHtml,
+} from "../src/server/pdf/education";
 import { renderHtmlToPdf, closePdfRenderer } from "../src/server/pdf/render";
 
 const company = {
@@ -336,6 +341,96 @@ cases.push({
       ],
     }),
   ),
+});
+
+// ---- Pack C: 教育／課程管理 ----
+cases.push({
+  name: "EDU:tuition-invoice",
+  html: renderTuitionInvoiceHtml({
+    docNo: "INV-20261201-001-01",
+    status: "ISSUED",
+    period: "2026-12",
+    studentName: "陳小明",
+    studentNo: "STU-0001",
+    guardianName: "陳大文",
+    guardianPhone: "+852 9876 5432",
+    courseName: "English Grammar",
+    className: "P4 English A",
+    planDescription: "每月 HK$1,200.00 · 折扣 10%",
+    issueDate: "2026-12-01",
+    dueDate: "2026-12-07",
+    lines: [
+      {
+        description: "English Grammar · P4 English A 學費（2026-12 月費）",
+        qty: 1,
+        unitPrice: "1200.00",
+        amount: "1200.00",
+      },
+    ],
+    subtotal: "1200.00",
+    discount: "120.00",
+    total: "1080.00",
+    notes: "請於付款時註明發票號碼。",
+    party,
+    company,
+    generatedAt,
+  }),
+});
+
+cases.push({
+  name: "EDU:parent-statement",
+  html: renderParentStatementHtml({
+    period: "2026-12",
+    party: { ...party, name: "陳大文" },
+    company,
+    students: [
+      {
+        studentNo: "STU-0001",
+        studentName: "陳小明",
+        courses: ["English Grammar", "Piano Beginner"],
+        present: 7,
+        absent: 1,
+        late: 0,
+        leave: 1,
+        makeup: 1,
+      },
+    ],
+    tuitionInvoices: [
+      {
+        docNo: "INV-20261201-001-01",
+        period: "2026-12",
+        studentName: "陳小明",
+        courseName: "English Grammar",
+        issueDate: "2026-12-01",
+        dueDate: "2026-12-07",
+        total: "1080.00",
+        status: "ISSUED",
+      },
+    ],
+    generatedAt,
+  }),
+});
+
+cases.push({
+  name: "EDU:timetable",
+  html: renderTimetableHtml({
+    title: "P4 English A 時間表",
+    company,
+    entries: [
+      {
+        classCode: "CLS-001",
+        className: "P4 English A",
+        courseName: "English Grammar",
+        tutorName: "Miss Wong",
+        room: "Room 1",
+        enrolled: 8,
+        schedule: "星期一 16:00-17:00；星期三 16:00-17:00",
+        startDate: "2026-09-01",
+        endDate: "2027-06-30",
+      },
+    ],
+    generatedAt,
+  }),
 });
 
 async function main(): Promise<void> {

@@ -21,8 +21,19 @@ import {
   getTradeDocumentPdf,
   issueTradeDocument,
   listTradeDocuments,
+  TradeDocumentError,
 } from "@/server/services/trade-documents";
 import { generateReportPdf } from "@/server/services/report-pdf";
+import {
+  EducationError,
+  confirmTuitionReceipt as confirmEducationTuitionReceipt,
+  createStudent as createEducationStudent,
+  createTuitionReceipt as createEducationTuitionReceipt,
+  enrollStudent as enrollEducationStudent,
+  generateTuitionInvoice as generateEducationTuitionInvoice,
+  listStudents as listEducationStudents,
+  listTuitionInvoices as listEducationTuitionInvoices,
+} from "@/server/services/education";
 import { IntegrationError } from "@/server/integration/errors";
 import { sha256Hex } from "@/server/integration/crypto";
 import { emitEvent, flushEvents } from "@/server/integration/webhooks";
@@ -1462,5 +1473,293 @@ export async function generateReportPdfApi(
       );
     }
     throw e;
+  }
+}
+
+// ============================================================
+// Pack C — 教育／課程管理 API
+//   POST education/students
+//   GET  education/students
+//   POST education/enrollments
+//   POST education/tuition-invoices
+//   GET  education/tuition-invoices
+//   POST education/receipts
+//   POST education/receipts/:id/confirm
+//  學費單／收據均重用 createTradeDocument + issueTradeDocument（postEntry）
+// ============================================================
+
+function mapEducationError(e: unknown): never {
+  if (e instanceof EducationError) {
+    if (e.code === "NOT_FOUND") throw new IntegrationError(404, "NOT_FOUND", e.message);
+    if (e.code === "CONFLICT" || e.code === "INVALID_STATUS") {
+      throw new IntegrationError(409, "CONFLICT", e.message);
+    }
+    throw new IntegrationError(422, "VALIDATION_ERROR", e.message);
+  }
+  if (e instanceof TradeDocumentError) mapTradeDocumentError(e);
+  throw e;
+}
+
+const educationStudentSchema = z.object({
+  name: z.string().min(1).max(120),
+  nameEn: z.string().max(120).nullable().optional(),
+  dateOfBirth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  school: z.string().max(200).nullable().optional(),
+  phone: z.string().max(40).nullable().optional(),
+  email: z.string().max(200).nullable().optional(),
+  notes: z.string().max(2000).nullable().optional(),
+  guardian: z
+    .object({
+      name: z.string().min(1).max(120),
+      phone: z.string().max(40).nullable().optional(),
+      whatsappPhone: z.string().max(40).nullable().optional(),
+      email: z.string().max(200).nullable().optional(),
+      relationship: z.string().max(40).nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+});
+
+export async function createEducationStudentApi(
+  ctx: IntegrationContext,
+  rawBody: Buffer,
+): Promise<Result> {
+  const input = parseWith(educationStudentSchema, parseJsonBody(rawBody));
+  try {
+    const student = await createEducationStudent({
+      companyId: ctx.company.id,
+      userId: ctx.client.createdById,
+      ...input,
+      ip: ctx.ip,
+    });
+    await audit(ctx, "EDUCATION_STUDENT_CREATE", "Student", student.id, {
+      studentNo: student.studentNo,
+      name: student.name,
+      guardians: student.guardians.length,
+    });
+    return ok(
+      {
+        student: {
+          id: student.id,
+          studentNo: student.studentNo,
+          name: student.name,
+          status: student.status,
+          guardians: student.guardians.map((link) => ({
+            guardianId: link.guardianId,
+            name: link.guardian.name,
+            whatsappPhone: link.guardian.whatsappPhone,
+            partyId: link.guardian.partyId,
+            isPrimary: link.isPrimary,
+          })),
+        },
+      },
+      201,
+    );
+  } catch (e) {
+    mapEducationError(e);
+  }
+}
+
+export async function listEducationStudentsApi(
+  ctx: IntegrationContext,
+  params: URLSearchParams,
+): Promise<Result> {
+  const status = params.get("status")?.trim() || undefined;
+  const students = await listEducationStudents(ctx.company.id, status ? { status } : {});
+  return ok({
+    students: students.map((student) => ({
+      id: student.id,
+      studentNo: student.studentNo,
+      name: student.name,
+      status: student.status,
+      guardians: student.guardians.map((link) => ({
+        guardianId: link.guardianId,
+        name: link.guardian.name,
+        whatsappPhone: link.guardian.whatsappPhone,
+      })),
+    })),
+  });
+}
+
+const educationEnrollmentSchema = z.object({
+  studentId: z.string().optional(),
+  studentRef: z.string().optional(),
+  courseId: z.string().optional(),
+  courseCode: z.string().optional(),
+  classId: z.string().nullable().optional(),
+  classCode: z.string().nullable().optional(),
+  guardianId: z.string().nullable().optional(),
+  planType: z.enum(["PER_LESSON", "MONTHLY", "PER_TERM"]).optional(),
+  fee: z.union([z.string(), z.number()]).optional(),
+  discountType: z.enum(["NONE", "PERCENT", "FIXED"]).optional(),
+  discountValue: z.union([z.string(), z.number()]).optional(),
+  lessonsPerPeriod: z.number().int().min(1).max(200).nullable().optional(),
+  termName: z.string().max(60).nullable().optional(),
+  billingDay: z.number().int().min(1).max(28).optional(),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+});
+
+export async function createEducationEnrollmentApi(
+  ctx: IntegrationContext,
+  rawBody: Buffer,
+): Promise<Result> {
+  const input = parseWith(educationEnrollmentSchema, parseJsonBody(rawBody));
+  try {
+    const enrollment = await enrollEducationStudent({
+      companyId: ctx.company.id,
+      userId: ctx.client.createdById,
+      ...input,
+      ip: ctx.ip,
+    });
+    await audit(ctx, "EDUCATION_ENROLL", "Enrollment", enrollment.id, {
+      enrollmentNo: enrollment.enrollmentNo,
+      studentId: enrollment.studentId,
+      courseId: enrollment.courseId,
+      planType: enrollment.planType,
+      netFee: enrollment.netFee.toFixed(2),
+    });
+    return ok(
+      {
+        enrollment: {
+          id: enrollment.id,
+          enrollmentNo: enrollment.enrollmentNo,
+          studentId: enrollment.studentId,
+          studentName: enrollment.student.name,
+          courseId: enrollment.courseId,
+          courseCode: enrollment.course.code,
+          classId: enrollment.classId,
+          classCode: enrollment.courseClass?.code ?? null,
+          partyId: enrollment.partyId,
+          partyName: enrollment.party.name,
+          planType: enrollment.planType,
+          fee: enrollment.fee.toFixed(2),
+          discountType: enrollment.discountType,
+          discountValue: enrollment.discountValue.toFixed(2),
+          netFee: enrollment.netFee.toFixed(2),
+          lessonsPerPeriod: enrollment.lessonsPerPeriod,
+          termName: enrollment.termName,
+          startDate: formatDate(enrollment.startDate),
+          endDate: enrollment.endDate ? formatDate(enrollment.endDate) : null,
+          status: enrollment.status,
+        },
+      },
+      201,
+    );
+  } catch (e) {
+    mapEducationError(e);
+  }
+}
+
+const educationTuitionSchema = z.object({
+  enrollmentId: z.string().optional(),
+  enrollmentNo: z.string().optional(),
+  period: z.string().min(1).max(60),
+  issueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+});
+
+export async function generateEducationTuitionApi(
+  ctx: IntegrationContext,
+  rawBody: Buffer,
+): Promise<Result> {
+  const input = parseWith(educationTuitionSchema, parseJsonBody(rawBody));
+  if (!input.enrollmentId && !input.enrollmentNo) {
+    throw new IntegrationError(422, "VALIDATION_ERROR", "必須提供 enrollmentId 或 enrollmentNo");
+  }
+  try {
+    const result = await generateEducationTuitionInvoice({
+      companyId: ctx.company.id,
+      userId: ctx.client.createdById,
+      ...input,
+      ip: ctx.ip,
+    });
+    await audit(ctx, "EDUCATION_TUITION_INVOICE", "TuitionInvoice", result.tuitionInvoice.id, {
+      enrollmentNo: result.tuitionInvoice.enrollmentNo,
+      period: result.tuitionInvoice.period,
+      docNo: result.tuitionInvoice.docNo,
+      total: result.tuitionInvoice.total,
+      duplicate: !result.created,
+    });
+    return ok(result, result.created ? 201 : 200);
+  } catch (e) {
+    mapEducationError(e);
+  }
+}
+
+export async function listEducationTuitionApi(
+  ctx: IntegrationContext,
+  params: URLSearchParams,
+): Promise<Result> {
+  const pick = (key: string): string | undefined => {
+    const value = params.get(key)?.trim();
+    return value ? value : undefined;
+  };
+  const invoices = await listEducationTuitionInvoices(ctx.company.id, {
+    period: pick("period"),
+    status: pick("status"),
+    studentId: pick("studentId"),
+  });
+  return ok({ invoices });
+}
+
+const educationReceiptSchema = z.object({
+  invoiceDocNo: z.string().max(60).nullable().optional(),
+  amount: z.union([z.string(), z.number()]),
+  paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  payerName: z.string().max(120).nullable().optional(),
+  studentName: z.string().max(120).nullable().optional(),
+  bankRef: z.string().max(120).nullable().optional(),
+  rawText: z.string().max(5000).nullable().optional(),
+  sourceFilename: z.string().max(255).nullable().optional(),
+  sourceSha256: z.string().max(64).nullable().optional(),
+  extractedJson: z.unknown().optional(),
+});
+
+export async function createEducationReceiptApi(
+  ctx: IntegrationContext,
+  rawBody: Buffer,
+): Promise<Result> {
+  const input = parseWith(educationReceiptSchema, parseJsonBody(rawBody));
+  try {
+    const result = await createEducationTuitionReceipt({
+      companyId: ctx.company.id,
+      userId: ctx.client.createdById,
+      ...input,
+      extractedJson: input.extractedJson ?? null,
+      ip: ctx.ip,
+    });
+    await audit(ctx, "EDUCATION_TUITION_RECEIPT", "TuitionReceipt", result.receipt.id, {
+      status: result.receipt.status,
+      invoiceDocNo: result.receipt.invoiceDocNo,
+      amount: result.receipt.amount,
+      duplicate: result.duplicate,
+    });
+    return ok(result, result.duplicate ? 200 : 201);
+  } catch (e) {
+    mapEducationError(e);
+  }
+}
+
+export async function confirmEducationReceiptApi(
+  ctx: IntegrationContext,
+  receiptId: string,
+): Promise<Result> {
+  try {
+    const result = await confirmEducationTuitionReceipt({
+      companyId: ctx.company.id,
+      userId: ctx.client.createdById,
+      receiptId,
+      ip: ctx.ip,
+    });
+    await audit(ctx, "EDUCATION_TUITION_RECEIPT_CONFIRM", "TuitionReceipt", receiptId, {
+      invoiceDocNo: result.receipt.invoiceDocNo,
+      receiptDocNo: result.receipt.receiptDocNo,
+      amount: result.receipt.amount,
+      duplicate: result.alreadyConfirmed,
+    });
+    return ok(result);
+  } catch (e) {
+    mapEducationError(e);
   }
 }

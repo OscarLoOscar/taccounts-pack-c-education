@@ -29,6 +29,17 @@ export async function dispatch(
     return svc.getTradeDocumentApi(ctx, segments[1], url.searchParams);
   }
 
+  // POST /education/receipts/:id/confirm（學費收據核對確認入帳）
+  if (
+    method === "POST" &&
+    segments.length === 4 &&
+    segments[0] === "education" &&
+    segments[1] === "receipts" &&
+    segments[3] === "confirm"
+  ) {
+    return svc.confirmEducationReceiptApi(ctx, segments[2]);
+  }
+
   const q = url.searchParams;
   switch (`${method} ${path}`) {
     case "GET company":
@@ -71,6 +82,18 @@ export async function dispatch(
       return svc.listTradeDocumentsApi(ctx, q);
     case "POST reports/pdf":
       return svc.generateReportPdfApi(ctx, rawBody);
+    case "POST education/students":
+      return svc.createEducationStudentApi(ctx, rawBody);
+    case "GET education/students":
+      return svc.listEducationStudentsApi(ctx, q);
+    case "POST education/enrollments":
+      return svc.createEducationEnrollmentApi(ctx, rawBody);
+    case "POST education/tuition-invoices":
+      return svc.generateEducationTuitionApi(ctx, rawBody);
+    case "GET education/tuition-invoices":
+      return svc.listEducationTuitionApi(ctx, q);
+    case "POST education/receipts":
+      return svc.createEducationReceiptApi(ctx, rawBody);
     default:
       throw new IntegrationError(
         404,

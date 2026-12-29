@@ -153,6 +153,20 @@ model Company {
   tradeDocumentLines   TradeDocumentLine[]
   installmentItems     InstallmentItem[]
 
+  // Pack C — 教育／課程管理
+  students          Student[]
+  guardians         Guardian[]
+  studentGuardians  StudentGuardian[]
+  tutors            Tutor[]
+  courses           Course[]
+  courseClasses     CourseClass[]
+  classSchedules    ClassSchedule[]
+  enrollments       Enrollment[]
+  tuitionInvoices   TuitionInvoice[]
+  tuitionReceipts   TuitionReceipt[]
+  attendanceRecords AttendanceRecord[]
+  makeupLessons     MakeupLesson[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -418,6 +432,8 @@ model Party {
   journalEntries JournalEntry[]
   documents      IntegrationDocument[]
   tradeDocuments TradeDocument[]
+  guardians      Guardian[]
+  enrollments    Enrollment[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -555,11 +571,13 @@ model TradeDocument {
   pdfPath            String?
   createdById        String
 
-  company     Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  party       Party                @relation(fields: [partyId], references: [id], onDelete: Restrict)
-  createdBy   User                 @relation("TradeDocumentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
-  lines       TradeDocumentLine[]
-  installments InstallmentItem[]
+  company         Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  party           Party               @relation(fields: [partyId], references: [id], onDelete: Restrict)
+  createdBy       User                @relation("TradeDocumentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  lines           TradeDocumentLine[]
+  installments    InstallmentItem[]
+  tuitionInvoices TuitionInvoice[]    @relation("TuitionInvoiceDocument")
+  tuitionReceipts TuitionReceipt[]    @relation("TuitionReceiptDocument")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -606,4 +624,343 @@ model InstallmentItem {
   @@unique([documentId, seq])
   @@index([companyId])
   @@map("installment_items")
+}
+
+// ============================================================
+// Pack C — 教育／課程管理
+//  - 所有表均含 companyId（多租戶鐵律）
+//  - 學費單／收據重用 TradeDocument + issueTradeDocument()（經 postEntry 入帳）
+// ============================================================
+
+enum EducationPlanType {
+  PER_LESSON
+  MONTHLY
+  PER_TERM
+}
+
+enum EducationDiscountType {
+  NONE
+  PERCENT
+  FIXED
+}
+
+enum EducationEnrollmentStatus {
+  ACTIVE
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+
+enum TuitionInvoiceStatus {
+  ISSUED
+  PAID
+  PARTIAL
+  VOID
+}
+
+enum TuitionReceiptStatus {
+  PENDING
+  NEEDS_REVIEW
+  CONFIRMED
+  REJECTED
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  LATE
+  LEAVE
+  MAKEUP
+}
+
+model Student {
+  id          String             @id @default(cuid())
+  companyId   String
+  studentNo   String
+  name        String
+  nameEn      String?
+  dateOfBirth DateTime?          @db.Date
+  school      String?
+  phone       String?
+  email       String?
+  notes       String?
+  status      String             @default("active")
+  company     Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  guardians   StudentGuardian[]
+  enrollments Enrollment[]
+  invoices    TuitionInvoice[]
+  receipts    TuitionReceipt[]
+  attendance  AttendanceRecord[]
+  makeups     MakeupLesson[]
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  @@unique([companyId, studentNo])
+  @@index([companyId])
+  @@map("students")
+}
+
+model Guardian {
+  id            String            @id @default(cuid())
+  companyId     String
+  name          String
+  phone         String?
+  whatsappPhone String?
+  email         String?
+  relationship  String?
+  partyId       String?
+  notes         String?
+  company       Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  party         Party?            @relation(fields: [partyId], references: [id], onDelete: SetNull)
+  students      StudentGuardian[]
+  enrollments   Enrollment[]
+  receipts      TuitionReceipt[]
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  @@index([companyId])
+  @@index([companyId, whatsappPhone])
+  @@map("guardians")
+}
+
+model StudentGuardian {
+  id           String   @id @default(cuid())
+  companyId    String
+  studentId    String
+  guardianId   String
+  relationship String?
+  isPrimary    Boolean  @default(false)
+  company      Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  student      Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  guardian     Guardian @relation(fields: [guardianId], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now())
+
+  @@unique([studentId, guardianId])
+  @@index([companyId])
+  @@map("student_guardians")
+}
+
+model Tutor {
+  id         String        @id @default(cuid())
+  companyId  String
+  tutorNo    String
+  name       String
+  phone      String?
+  email      String?
+  speciality String?
+  status     String        @default("active")
+  company    Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  classes    CourseClass[]
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+
+  @@unique([companyId, tutorNo])
+  @@index([companyId])
+  @@map("tutors")
+}
+
+model Course {
+  id                   String                @id @default(cuid())
+  companyId            String
+  code                 String
+  name                 String
+  description          String?
+  subject              String?
+  planType             EducationPlanType     @default(MONTHLY)
+  fee                  Decimal               @default(0) @db.Decimal(18, 2)
+  lessonsPerTerm       Int?
+  termName             String?
+  defaultDiscountType  EducationDiscountType @default(NONE)
+  defaultDiscountValue Decimal               @default(0) @db.Decimal(18, 2)
+  revenueAccountCode   String                @default("4101")
+  status               String                @default("active")
+  company              Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  classes              CourseClass[]
+  enrollments          Enrollment[]
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+
+  @@unique([companyId, code])
+  @@index([companyId])
+  @@map("courses")
+}
+
+model CourseClass {
+  id          String          @id @default(cuid())
+  companyId   String
+  courseId    String
+  code        String
+  name        String
+  tutorId     String?
+  room        String?
+  capacity    Int?
+  startDate   DateTime?       @db.Date
+  endDate     DateTime?       @db.Date
+  status      String          @default("active")
+  company     Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  course      Course          @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  tutor       Tutor?          @relation(fields: [tutorId], references: [id], onDelete: SetNull)
+  schedules   ClassSchedule[]
+  enrollments Enrollment[]
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  @@unique([companyId, code])
+  @@index([companyId])
+  @@index([companyId, courseId])
+  @@map("course_classes")
+}
+
+model ClassSchedule {
+  id          String      @id @default(cuid())
+  companyId   String
+  classId     String
+  weekday     Int
+  startTime   String
+  endTime     String
+  company     Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  courseClass CourseClass @relation(fields: [classId], references: [id], onDelete: Cascade)
+  createdAt   DateTime    @default(now())
+
+  @@index([companyId])
+  @@index([classId])
+  @@map("class_schedules")
+}
+
+model Enrollment {
+  id               String                    @id @default(cuid())
+  companyId        String
+  enrollmentNo     String
+  studentId        String
+  courseId         String
+  classId          String?
+  guardianId       String?
+  partyId          String
+  planType         EducationPlanType
+  fee              Decimal                   @default(0) @db.Decimal(18, 2)
+  discountType     EducationDiscountType     @default(NONE)
+  discountValue    Decimal                   @default(0) @db.Decimal(18, 2)
+  netFee           Decimal                   @default(0) @db.Decimal(18, 2)
+  lessonsPerPeriod Int?
+  termName         String?
+  billingDay       Int                       @default(1)
+  startDate        DateTime                  @db.Date
+  endDate          DateTime?                 @db.Date
+  status           EducationEnrollmentStatus @default(ACTIVE)
+  company          Company                   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  student          Student                   @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  course           Course                    @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  courseClass      CourseClass?              @relation(fields: [classId], references: [id], onDelete: SetNull)
+  guardian         Guardian?                 @relation(fields: [guardianId], references: [id], onDelete: SetNull)
+  party            Party                     @relation(fields: [partyId], references: [id], onDelete: Restrict)
+  tuitionInvoices  TuitionInvoice[]
+  attendance       AttendanceRecord[]
+  makeups          MakeupLesson[]
+  createdAt        DateTime                  @default(now())
+  updatedAt        DateTime                  @updatedAt
+
+  @@unique([companyId, enrollmentNo])
+  @@index([companyId])
+  @@index([companyId, status])
+  @@index([companyId, partyId])
+  @@map("enrollments")
+}
+
+model TuitionInvoice {
+  id              String               @id @default(cuid())
+  companyId       String
+  enrollmentId    String
+  studentId       String
+  period          String
+  tradeDocumentId String?
+  issueDate       DateTime             @db.Date
+  dueDate         DateTime?            @db.Date
+  subtotal        Decimal              @default(0) @db.Decimal(18, 2)
+  discount        Decimal              @default(0) @db.Decimal(18, 2)
+  total           Decimal              @default(0) @db.Decimal(18, 2)
+  status          TuitionInvoiceStatus @default(ISSUED)
+  company         Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  enrollment      Enrollment           @relation(fields: [enrollmentId], references: [id], onDelete: Restrict)
+  student         Student              @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  tradeDocument   TradeDocument?       @relation("TuitionInvoiceDocument", fields: [tradeDocumentId], references: [id], onDelete: SetNull)
+  receipts        TuitionReceipt[]
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  @@unique([enrollmentId, period])
+  @@index([companyId])
+  @@index([companyId, period])
+  @@map("tuition_invoices")
+}
+
+model TuitionReceipt {
+  id               String               @id @default(cuid())
+  companyId        String
+  studentId        String?
+  guardianId       String?
+  tuitionInvoiceId String?
+  invoiceDocNo     String?
+  amount           Decimal              @default(0) @db.Decimal(18, 2)
+  paymentDate      DateTime?            @db.Date
+  payerName        String?
+  bankRef          String?
+  sourceFilename   String?
+  sourceSha256     String?
+  extractedJson    Json?
+  matchMethod      String               @default("none")
+  matchConfidence  Float                @default(0)
+  status           TuitionReceiptStatus @default(PENDING)
+  tradeDocumentId  String?
+  company          Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  student          Student?             @relation(fields: [studentId], references: [id], onDelete: SetNull)
+  guardian         Guardian?            @relation(fields: [guardianId], references: [id], onDelete: SetNull)
+  tuitionInvoice   TuitionInvoice?      @relation(fields: [tuitionInvoiceId], references: [id], onDelete: SetNull)
+  tradeDocument    TradeDocument?       @relation("TuitionReceiptDocument", fields: [tradeDocumentId], references: [id], onDelete: SetNull)
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+  confirmedAt      DateTime?
+
+  @@index([companyId, status])
+  @@index([companyId, sourceSha256])
+  @@map("tuition_receipts")
+}
+
+model AttendanceRecord {
+  id           String           @id @default(cuid())
+  companyId    String
+  classId      String?
+  enrollmentId String
+  studentId    String
+  sessionDate  DateTime         @db.Date
+  status       AttendanceStatus
+  remark       String?
+  recordedBy   String?
+  company      Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  enrollment   Enrollment       @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  student      Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  createdAt    DateTime         @default(now())
+
+  @@unique([enrollmentId, sessionDate])
+  @@index([companyId, sessionDate])
+  @@map("attendance_records")
+}
+
+model MakeupLesson {
+  id           String     @id @default(cuid())
+  companyId    String
+  enrollmentId String
+  studentId    String
+  originalDate DateTime?  @db.Date
+  makeupDate   DateTime   @db.Date
+  classId      String?
+  status       String     @default("scheduled")
+  remark       String?
+  company      Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  enrollment   Enrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  student      Student    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  @@index([companyId])
+  @@map("makeup_lessons")
 }

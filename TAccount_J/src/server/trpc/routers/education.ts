@@ -1,0 +1,491 @@
+/**
+ * Pack C — 教育／課程管理 tRPC router
+ *  - 學生／課程／班別／報讀（收費計劃）
+ *  - 學費單（重用 TradeDocument + issueTradeDocument → postEntry）
+ *  - 學費收據核對（待確認 → 確認入帳）
+ *  - 點名／補堂
+ */
+import { z } from "zod";
+import { TRPCError } from "@trpc/server";
+import { router } from "@/server/trpc/init";
+import { authed } from "@/server/trpc/procedures";
+import {
+  EducationError,
+  attachTuitionReceiptInvoice,
+  confirmTuitionReceipt,
+  createCourse,
+  createCourseClass,
+  createStudent,
+  createTuitionReceipt,
+  createTutor,
+  enrollStudent,
+  generateTuitionInvoice,
+  listAttendance,
+  listClasses,
+  listCourses,
+  listEnrollments,
+  listMakeups,
+  listStudents,
+  listTuitionInvoices,
+  listTuitionReceipts,
+  listTutors,
+  recordAttendance,
+  rejectTuitionReceipt,
+  scheduleMakeup,
+  updateMakeupStatus,
+} from "@/server/services/education";
+
+const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "日期格式應為 YYYY-MM-DD");
+const PLAN = z.enum(["PER_LESSON", "MONTHLY", "PER_TERM"]);
+const DISCOUNT = z.enum(["NONE", "PERCENT", "FIXED"]);
+const AMOUNT = z.union([z.string(), z.number()]);
+
+function mapError(e: unknown): never {
+  if (e instanceof EducationError) {
+    if (e.code === "NOT_FOUND") throw new TRPCError({ code: "NOT_FOUND", message: e.message });
+    if (e.code === "CONFLICT" || e.code === "INVALID_STATUS") {
+      throw new TRPCError({ code: "CONFLICT", message: e.message });
+    }
+    throw new TRPCError({ code: "BAD_REQUEST", message: e.message });
+  }
+  throw e;
+}
+
+function requireCompany(companyId: string | null | undefined): string {
+  if (!companyId) throw new TRPCError({ code: "FORBIDDEN", message: "尚未選擇公司" });
+  return companyId;
+}
+
+export const educationRouter = router({
+  student: router({
+    list: authed
+      .input(z.object({ status: z.string().max(20).optional() }).optional())
+      .query(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        return { students: await listStudents(companyId, input ?? {}) };
+      }),
+    create: authed
+      .input(
+        z.object({
+          name: z.string().min(1).max(120),
+          nameEn: z.string().max(120).nullable().optional(),
+          dateOfBirth: DATE.nullable().optional(),
+          school: z.string().max(200).nullable().optional(),
+          phone: z.string().max(40).nullable().optional(),
+          email: z.string().max(200).nullable().optional(),
+          notes: z.string().max(2000).nullable().optional(),
+          guardian: z
+            .object({
+              name: z.string().min(1).max(120),
+              phone: z.string().max(40).nullable().optional(),
+              whatsappPhone: z.string().max(40).nullable().optional(),
+              email: z.string().max(200).nullable().optional(),
+              relationship: z.string().max(40).nullable().optional(),
+            })
+            .nullable()
+            .optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const student = await createStudent({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+            ip: ctx.ip,
+          });
+          return { student };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+
+  tutor: router({
+    list: authed.query(async ({ ctx }) => {
+      const companyId = requireCompany(ctx.session.activeCompanyId);
+      return { tutors: await listTutors(companyId) };
+    }),
+    create: authed
+      .input(
+        z.object({
+          name: z.string().min(1).max(120),
+          phone: z.string().max(40).nullable().optional(),
+          email: z.string().max(200).nullable().optional(),
+          speciality: z.string().max(200).nullable().optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return { tutor: await createTutor({ companyId, userId: ctx.session.user.id, ...input }) };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+
+  course: router({
+    list: authed.query(async ({ ctx }) => {
+      const companyId = requireCompany(ctx.session.activeCompanyId);
+      return { courses: await listCourses(companyId) };
+    }),
+    create: authed
+      .input(
+        z.object({
+          name: z.string().min(1).max(200),
+          code: z.string().max(30).nullable().optional(),
+          description: z.string().max(2000).nullable().optional(),
+          subject: z.string().max(100).nullable().optional(),
+          planType: PLAN.optional(),
+          fee: AMOUNT,
+          lessonsPerTerm: z.number().int().min(1).max(200).nullable().optional(),
+          termName: z.string().max(60).nullable().optional(),
+          discountType: DISCOUNT.optional(),
+          discountValue: AMOUNT.optional(),
+          revenueAccountCode: z.string().regex(/^\d{4}$/).nullable().optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const course = await createCourse({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+            ip: ctx.ip,
+          });
+          return { course };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+
+  class: router({
+    list: authed
+      .input(z.object({ courseId: z.string().optional() }).optional())
+      .query(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        return { classes: await listClasses(companyId, input ?? {}) };
+      }),
+    create: authed
+      .input(
+        z.object({
+          courseId: z.string().min(1),
+          name: z.string().min(1).max(200),
+          code: z.string().max(30).nullable().optional(),
+          tutorId: z.string().nullable().optional(),
+          room: z.string().max(100).nullable().optional(),
+          capacity: z.number().int().min(1).max(1000).nullable().optional(),
+          startDate: DATE.nullable().optional(),
+          endDate: DATE.nullable().optional(),
+          schedules: z
+            .array(
+              z.object({
+                weekday: z.number().int().min(0).max(6),
+                startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+                endTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+              }),
+            )
+            .max(30)
+            .optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const courseClass = await createCourseClass({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+            ip: ctx.ip,
+          });
+          return { class: courseClass };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+
+  enrollment: router({
+    list: authed
+      .input(
+        z
+          .object({
+            status: z.enum(["ACTIVE", "PAUSED", "COMPLETED", "CANCELLED"]).optional(),
+            studentId: z.string().optional(),
+          })
+          .optional(),
+      )
+      .query(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        return { enrollments: await listEnrollments(companyId, input ?? {}) };
+      }),
+    create: authed
+      .input(
+        z.object({
+          studentId: z.string().optional(),
+          studentRef: z.string().optional(),
+          courseId: z.string().optional(),
+          courseCode: z.string().optional(),
+          classId: z.string().nullable().optional(),
+          classCode: z.string().nullable().optional(),
+          guardianId: z.string().nullable().optional(),
+          planType: PLAN.optional(),
+          fee: AMOUNT.optional(),
+          discountType: DISCOUNT.optional(),
+          discountValue: AMOUNT.optional(),
+          lessonsPerPeriod: z.number().int().min(1).max(200).nullable().optional(),
+          termName: z.string().max(60).nullable().optional(),
+          billingDay: z.number().int().min(1).max(28).optional(),
+          startDate: DATE,
+          endDate: DATE.nullable().optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const enrollment = await enrollStudent({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+            ip: ctx.ip,
+          });
+          return { enrollment };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+
+  tuition: router({
+    list: authed
+      .input(
+        z
+          .object({
+            period: z.string().max(60).optional(),
+            status: z.string().max(20).optional(),
+            studentId: z.string().optional(),
+          })
+          .optional(),
+      )
+      .query(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        return { invoices: await listTuitionInvoices(companyId, input ?? {}) };
+      }),
+    generate: authed
+      .input(
+        z.object({
+          enrollmentId: z.string().optional(),
+          enrollmentNo: z.string().optional(),
+          period: z.string().min(1).max(60),
+          issueDate: DATE.optional(),
+          dueDate: DATE.nullable().optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await generateTuitionInvoice({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+            ip: ctx.ip,
+          });
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+
+  receipt: router({
+    list: authed
+      .input(z.object({ status: z.string().max(20).optional() }).optional())
+      .query(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        return { receipts: await listTuitionReceipts(companyId, input ?? {}) };
+      }),
+    create: authed
+      .input(
+        z.object({
+          invoiceDocNo: z.string().max(60).nullable().optional(),
+          amount: AMOUNT,
+          paymentDate: DATE.nullable().optional(),
+          payerName: z.string().max(120).nullable().optional(),
+          studentName: z.string().max(120).nullable().optional(),
+          bankRef: z.string().max(120).nullable().optional(),
+          rawText: z.string().max(5000).nullable().optional(),
+          sourceFilename: z.string().max(255).nullable().optional(),
+          sourceSha256: z.string().max(64).nullable().optional(),
+          extractedJson: z.unknown().optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await createTuitionReceipt({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+            ip: ctx.ip,
+          });
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    attach: authed
+      .input(z.object({ id: z.string(), invoiceDocNo: z.string().min(1) }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const receipt = await attachTuitionReceiptInvoice({
+            companyId,
+            userId: ctx.session.user.id,
+            receiptId: input.id,
+            invoiceDocNo: input.invoiceDocNo,
+            ip: ctx.ip,
+          });
+          return { receipt };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    confirm: authed
+      .input(
+        z.object({
+          id: z.string(),
+          bankAccountCode: z.enum(["1101", "1102"]).optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await confirmTuitionReceipt({
+            companyId,
+            userId: ctx.session.user.id,
+            receiptId: input.id,
+            bankAccountCode: input.bankAccountCode,
+            ip: ctx.ip,
+          });
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    reject: authed
+      .input(z.object({ id: z.string(), reason: z.string().max(500).nullable().optional() }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const receipt = await rejectTuitionReceipt({
+            companyId,
+            userId: ctx.session.user.id,
+            receiptId: input.id,
+            reason: input.reason ?? null,
+            ip: ctx.ip,
+          });
+          return { receipt };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+
+  attendance: router({
+    list: authed
+      .input(
+        z
+          .object({
+            enrollmentId: z.string().optional(),
+            studentId: z.string().optional(),
+            sessionDate: DATE.optional(),
+          })
+          .optional(),
+      )
+      .query(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        return { records: await listAttendance(companyId, input ?? {}) };
+      }),
+    record: authed
+      .input(
+        z.object({
+          enrollmentId: z.string().optional(),
+          enrollmentNo: z.string().optional(),
+          sessionDate: DATE,
+          status: z.enum(["PRESENT", "ABSENT", "LATE", "LEAVE", "MAKEUP"]),
+          remark: z.string().max(500).nullable().optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const record = await recordAttendance({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+            ip: ctx.ip,
+          });
+          return { record };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+
+  makeup: router({
+    list: authed
+      .input(z.object({ enrollmentId: z.string().optional() }).optional())
+      .query(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        return { makeups: await listMakeups(companyId, input ?? {}) };
+      }),
+    schedule: authed
+      .input(
+        z.object({
+          enrollmentId: z.string().optional(),
+          enrollmentNo: z.string().optional(),
+          originalDate: DATE.nullable().optional(),
+          makeupDate: DATE,
+          classId: z.string().nullable().optional(),
+          remark: z.string().max(500).nullable().optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const makeup = await scheduleMakeup({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+          });
+          return { makeup };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    update: authed
+      .input(
+        z.object({
+          id: z.string(),
+          status: z.enum(["completed", "cancelled"]),
+          recordAttendance: z.boolean().optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const makeup = await updateMakeupStatus({
+            companyId,
+            userId: ctx.session.user.id,
+            makeupId: input.id,
+            status: input.status,
+            recordAttendance: input.recordAttendance === true,
+          });
+          return { makeup };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+});
