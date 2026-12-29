@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Quote / Invoice / Receipt Sequence — client_user</title>
+  <style>
+    :root { --bg:#f6f7f9; --card:#fff; --ink:#17212b; --muted:#5b6675; --line:#dde3ea; --accent:#0f2f3f; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC",sans-serif; }
+    header { background:var(--accent); color:#fff; padding:28px; }
+    header h1 { margin:0 0 6px; font-size:24px; }
+    header p { margin:0; opacity:.82; }
+    main { max-width:1180px; margin:0 auto; padding:24px; }
+    section { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px 22px; box-shadow:0 1px 2px rgba(16,24,40,.04); }
+    .mermaid { background:#fff; border-radius:10px; overflow:auto; text-align:center; }
+    .note { border-left:3px solid var(--accent); padding:10px 14px; background:#f8fafc; color:var(--muted); border-radius:6px; margin-top:16px; font-size:14px; }
+    code { background:#eef2f6; padding:1px 5px; border-radius:5px; }
+    footer { color:var(--muted); font-size:12.5px; text-align:center; padding:18px 0 28px; }
+    a { color:#0f2f3f; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Quote / Invoice / Receipt Sequence</h1>
+    <p>client_user · bound group · test mode B（receipt 只出 PDF，唔 post payment）</p>
+  </header>
+  <main>
+    <section>
+      <pre class="mermaid">
+sequenceDiagram
+  autonumber
+  participant Client as client_user
+  participant Bot as WhatsApp Bot
+  participant Acc as acc CLI / DB
+  participant Dropbox as Dropbox / PDF
+
+  Note over Client,Bot: Group 已綁定 COMPANY；default customer = CUSTOMER
+  Client->>Bot: quote serviceA 1@1000
+  Bot->>Bot: parse item / description
+  Bot->>Acc: quote new --customer CUSTOMER --item serviceA|1|1000
+  Acc-->>Bot: quote number
+  Bot->>Dropbox: upload quote PDF
+  Bot-->>Client: quote PDF
+
+  Client->>Bot: invoice serviceB 2@500
+  Bot->>Acc: quote new → quote accept → invoice issue
+  Acc-->>Bot: invoice number
+  Bot->>Dropbox: upload invoice PDF
+  Bot-->>Client: invoice PDF
+
+  Client->>Bot: receipt INV-...
+  alt 已有真實 receipt / payment
+    Bot->>Acc: pdf receipt --number RCT-...
+    Acc-->>Bot: real receipt PDF
+  else Test mode B（standalone）
+    Bot->>Acc: pdf receipt --invoice INV-...
+    Acc-->>Bot: standalone receipt PDF
+  end
+  Bot-->>Client: receipt PDF
+
+  Client->>Bot: receipt 202612070051101（quote 號）
+  Bot->>Acc: pdf receipt --quote 202612070051101
+  Acc-->>Bot: standalone receipt PDF
+  Bot-->>Client: receipt PDF（唔係 quotation）
+      </pre>
+      <div class="note">
+        <b>重點：</b>
+        <code>quote</code> 同 <code>invoice</code> 都用 <code>&lt;服務&gt; &lt;數量&gt;@&lt;單價&gt;</code>；
+        有打 customer 會記住做 default。<code>invoice &lt;items&gt;</code> 會自動建立 + accept 一個 quote。
+        Receipt test mode B 只出 PDF，唔會 post payment / journal；真正 payment receipt 用
+        <code>/receipt RCT-...</code>。Quote 號都可以出 receipt（唔會 fallback 去 quotation）。
+      </div>
+    </section>
+    <footer>政行助手 · client_user Quote / Invoice / Receipt Sequence · <a href="client-user-uml.html">返回完整 UML</a></footer>
+  </main>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>
+    mermaid.initialize({ startOnLoad:true, theme:"base",
+      themeVariables:{ primaryColor:"#e8f1f5", primaryTextColor:"#17212b", primaryBorderColor:"#0f2f3f", lineColor:"#5b6675", secondaryColor:"#f8fafc", tertiaryColor:"#ffffff", fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC",sans-serif' },
+      sequence:{ mirrorActors:false } });
+  </script>
+</body>
+</html>

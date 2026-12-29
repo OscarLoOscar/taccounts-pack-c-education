@@ -1,0 +1,85 @@
+{
+  "type": "quotation",
+  "company": {
+    "id": "co_7b1ab55c-e5f4-4afc-8a0e-9933fde7400f",
+    "code": "TEST01",
+    "legal_name": "openclaw_account",
+    "display_name": "openclaw_account",
+    "br_number": null,
+    "address": null,
+    "phone": null,
+    "email": null,
+    "fiscal_year_start_month": 1,
+    "status": "active",
+    "created_at": "2026-11-23T07:29:53.183Z",
+    "bank_name": "HSBC",
+    "bank_account_name": "openclaw_account",
+    "bank_account_number": "123-456-789",
+    "fps_id": "FPS-1234567"
+  },
+  "quotation": {
+    "id": "quo_f424e075-c3c2-49e0-8883-ed153c6c624a",
+    "case_id": "qc_11a9622a-87df-4275-ad48-d80ce46da0b4",
+    "version": 2,
+    "number": "202611230102",
+    "status": "accepted",
+    "issue_date": "2026-11-23",
+    "valid_until": null,
+    "currency": "HKD",
+    "subtotal_cents": 1500000,
+    "discount_cents": 0,
+    "total_cents": 1500000,
+    "notes": null,
+    "pdf_path": "samples/phase3/quote-accepted.pdf",
+    "html_path": "samples/phase3/quote-accepted.html",
+    "data_hash": "048d5cf9506d5ecd0f830ace693ddb099dec2c030d8871a3951d4ee691c4f2f6",
+    "accepted_at": "2026-11-23T07:29:54.053Z",
+    "created_at": "2026-11-23T07:29:53.833Z"
+  },
+  "quoteCase": {
+    "id": "qc_11a9622a-87df-4275-ad48-d80ce46da0b4",
+    "party_id": "pty_32c0b4af-6496-4b1b-b4a1-a6af002c8dfd",
+    "case_date": "2026-11-23",
+    "case_seq": 1,
+    "status": "accepted",
+    "accepted_quote_id": "quo_f424e075-c3c2-49e0-8883-ed153c6c624a",
+    "accepted_number": "202611230102",
+    "created_at": "2026-11-23T07:29:53.612Z"
+  },
+  "party": {
+    "id": "pty_32c0b4af-6496-4b1b-b4a1-a6af002c8dfd",
+    "type": "customer",
+    "code": null,
+    "name": "ABC Trading Ltd",
+    "br_number": null,
+    "address": null,
+    "phone": null,
+    "email": null,
+    "payment_terms_days": 0,
+    "status": "active"
+  },
+  "items": [
+    {
+      "id": "qit_3707d0ef-a6ef-423f-bf38-ce19db3fbf94",
+      "quotation_id": "quo_f424e075-c3c2-49e0-8883-ed153c6c624a",
+      "line_no": 1,
+      "description": "會計顧問服務 Consulting",
+      "qty": 1,
+      "unit_price_cents": 1000000,
+      "amount_cents": 1000000,
+      "account_id": "acct_4100",
+      "account_code": "4100"
+    },
+    {
+      "id": "qit_eba04bdf-3d05-4c33-ad63-795848488335",
+      "quotation_id": "quo_f424e075-c3c2-49e0-8883-ed153c6c624a",
+      "line_no": 2,
+      "description": "軟件授權 Software licence",
+      "qty": 2,
+      "unit_price_cents": 250000,
+      "amount_cents": 500000,
+      "account_id": "acct_4000",
+      "account_code": "4000"
+    }
+  ]
+}

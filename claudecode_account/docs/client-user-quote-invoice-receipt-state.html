@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Quote → Invoice → Receipt（State）— client_user</title>
+  <style>
+    :root { --bg:#f6f7f9; --card:#fff; --ink:#17212b; --muted:#5b6675; --line:#dde3ea; --accent:#0f2f3f; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC",sans-serif; }
+    header { background:var(--accent); color:#fff; padding:28px; }
+    header h1 { margin:0 0 6px; font-size:24px; }
+    header p { margin:0; opacity:.82; }
+    main { max-width:1180px; margin:0 auto; padding:24px; }
+    section { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px 22px; box-shadow:0 1px 2px rgba(16,24,40,.04); }
+    .mermaid { background:#fff; border-radius:10px; overflow:auto; text-align:center; }
+    .note { border-left:3px solid var(--accent); padding:10px 14px; background:#f8fafc; color:var(--muted); border-radius:6px; margin-top:16px; font-size:14px; }
+    code { background:#eef2f6; padding:1px 5px; border-radius:5px; }
+    footer { color:var(--muted); font-size:12.5px; text-align:center; padding:18px 0 28px; }
+    a { color:#0f2f3f; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Quote → Invoice → Receipt（State）</h1>
+    <p>Test mode B：standalone receipt；production A 要 payment record / confirm</p>
+  </header>
+  <main>
+    <section>
+      <pre class="mermaid">
+stateDiagram-v2
+  [*] --> Quote
+  Quote --> Accepted : quote accept
+  Accepted --> Invoice : invoice issue
+  Quote --> Invoice : invoice items（自動 quote + accept）
+  Invoice --> Receipt : receipt INV（test B）
+  Quote --> Receipt : receipt quote號（test B）
+  Invoice --> RealReceipt : payment record（production A）
+      </pre>
+      <div class="note">
+        <b>Test mode B（現時）</b><br />
+        Receipt 只係 standalone PDF：<code>LOBSTER_RECEIPT_MODE=standalone</code>；
+        test env 另有 <code>LOBSTER_RECEIPT_OPEN=1</code>。唔會 post payment / journal。<br /><br />
+        <b>轉 production A：</b>改 <code>LOBSTER_RECEIPT_MODE=payment</code>，再實作
+        payment record / confirm；invoice-based receipt 會用真 payment receipt。<br /><br />
+        <b>Default customer：</b>打 <code>quote qwe service 1@1000</code> 會記住
+        <code>qwe</code>；之後 <code>quote serviceC 2@123</code> 自動用返。多字服務名要加引號。
+      </div>
+    </section>
+    <footer>政行助手 · client_user Quote/Invoice/Receipt State · <a href="client-user-uml.html">返回完整 UML</a></footer>
+  </main>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>
+    mermaid.initialize({ startOnLoad:true, theme:"base",
+      themeVariables:{ primaryColor:"#e8f1f5", primaryTextColor:"#17212b", primaryBorderColor:"#0f2f3f", lineColor:"#5b6675", secondaryColor:"#f8fafc", tertiaryColor:"#ffffff", fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC",sans-serif' } });
+  </script>
+</body>
+</html>

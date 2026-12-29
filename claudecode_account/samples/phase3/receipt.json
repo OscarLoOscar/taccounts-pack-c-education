@@ -1,0 +1,97 @@
+{
+  "type": "receipt",
+  "company": {
+    "id": "co_7b1ab55c-e5f4-4afc-8a0e-9933fde7400f",
+    "code": "TEST01",
+    "legal_name": "openclaw_account",
+    "display_name": "openclaw_account",
+    "br_number": null,
+    "address": null,
+    "phone": null,
+    "email": null,
+    "fiscal_year_start_month": 1,
+    "status": "active",
+    "created_at": "2026-11-23T07:29:53.183Z",
+    "bank_name": "HSBC",
+    "bank_account_name": "openclaw_account",
+    "bank_account_number": "123-456-789",
+    "fps_id": "FPS-1234567"
+  },
+  "payment": {
+    "id": "pay_e4c30a28-d78a-4539-901b-b6a0ab472e61",
+    "direction": "in",
+    "party_id": "pty_32c0b4af-6496-4b1b-b4a1-a6af002c8dfd",
+    "payment_date": "2026-11-25",
+    "amount_cents": 1500000,
+    "currency": "HKD",
+    "method": "bank",
+    "bank_ref": "FPS-998877",
+    "status": "confirmed",
+    "dropbox_path": null,
+    "ocr_json_path": null,
+    "created_at": "2026-11-23T07:29:54.497Z",
+    "bank_account_code": "1010",
+    "number": "RCT-20261125-01",
+    "pdf_path": "samples/phase3/receipt.pdf"
+  },
+  "party": {
+    "id": "pty_32c0b4af-6496-4b1b-b4a1-a6af002c8dfd",
+    "type": "customer",
+    "code": null,
+    "name": "ABC Trading Ltd",
+    "br_number": null,
+    "address": null,
+    "phone": null,
+    "email": null,
+    "payment_terms_days": 0,
+    "status": "active"
+  },
+  "allocations": [
+    {
+      "id": "pal_c3f58882-048e-4675-8df2-efa4d3b2b91c",
+      "payment_id": "pay_e4c30a28-d78a-4539-901b-b6a0ab472e61",
+      "invoice_id": "inv_575463b4-93c9-4690-920e-fe5a22cd40ed",
+      "bill_id": null,
+      "amount_cents": 1500000,
+      "invoice_number": "INV-20261124-01",
+      "bill_number": null
+    }
+  ],
+  "journal": {
+    "id": "je_aa8ff6c5-da11-40e9-bbd5-8dfc6599c7e0",
+    "entry_no": "JE-20261125-0001",
+    "entry_date": "2026-11-25",
+    "memo": "Receipt — ABC Trading Ltd",
+    "source_type": "payment",
+    "source_id": "pay_e4c30a28-d78a-4539-901b-b6a0ab472e61",
+    "status": "posted",
+    "created_at": "2026-11-23T07:29:54.497Z",
+    "posted_at": "2026-11-23T07:29:54.497Z",
+    "lines": [
+      {
+        "id": "jl_09074b9e-d484-472e-8f95-21ebd4067e2a",
+        "entry_id": "je_aa8ff6c5-da11-40e9-bbd5-8dfc6599c7e0",
+        "account_id": "acct_1010",
+        "party_id": null,
+        "description": "Receipt pay_e4c30a28-d78a-4539-901b-b6a0ab472e61",
+        "debit_cents": 1500000,
+        "credit_cents": 0,
+        "account_code": "1010",
+        "account_name": "Bank – HKD Current",
+        "party_name": null
+      },
+      {
+        "id": "jl_dbccb1d2-22c9-443f-a512-298a6461046e",
+        "entry_id": "je_aa8ff6c5-da11-40e9-bbd5-8dfc6599c7e0",
+        "account_id": "acct_1100",
+        "party_id": "pty_32c0b4af-6496-4b1b-b4a1-a6af002c8dfd",
+        "description": "Receipt for INV-20261124-01",
+        "debit_cents": 0,
+        "credit_cents": 1500000,
+        "account_code": "1100",
+        "account_name": "Accounts Receivable",
+        "party_name": "ABC Trading Ltd"
+      }
+    ]
+  }
+}

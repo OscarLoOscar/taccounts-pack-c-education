@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>client_user Command Matrix</title>
+  <style>
+    :root { --bg:#f6f7f9; --card:#fff; --ink:#17212b; --muted:#5b6675; --line:#dde3ea; --accent:#0f2f3f; --accent-2:#e8f1f5; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC",sans-serif; }
+    header { background:var(--accent); color:#fff; padding:28px; }
+    header h1 { margin:0 0 6px; font-size:24px; }
+    header p { margin:0; opacity:.82; }
+    main { max-width:1180px; margin:0 auto; padding:24px; }
+    section { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px 22px; box-shadow:0 1px 2px rgba(16,24,40,.04); }
+    table { width:100%; border-collapse:collapse; font-size:14px; }
+    th, td { text-align:left; padding:10px; border-bottom:1px solid var(--line); vertical-align:top; }
+    th { background:var(--accent-2); font-weight:600; }
+    code { background:#eef2f6; padding:1px 5px; border-radius:5px; }
+    .pill { display:inline-block; padding:1px 9px; border-radius:999px; font-size:12px; font-weight:600; }
+    .yes { background:#dcfce7; color:#166534; }
+    .no { background:#fee2e2; color:#991b1b; }
+    .note { border-left:3px solid var(--accent); padding:10px 14px; background:#f8fafc; color:var(--muted); border-radius:6px; margin-top:16px; font-size:14px; }
+    footer { color:var(--muted); font-size:12.5px; text-align:center; padding:18px 0 28px; }
+    a { color:#0f2f3f; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>client_user Command Matrix</h1>
+    <p>只限已綁定 group 同該 group 綁定公司；DM 唔開放 client 功能</p>
+  </header>
+  <main>
+    <section>
+      <table>
+        <tr><th>Command</th><th>client_user</th><th>備註</th></tr>
+        <tr><td><code>quote</code> / <code>invoice</code> / <code>receipt</code></td><td><span class="pill yes">✅</span></td><td>只限 bound group + 綁定公司；receipt 為 test B standalone</td></tr>
+        <tr><td><code>/file</code> / <code>/confirm</code> / <code>/skip</code> / <code>/edit</code> / <code>/match</code></td><td><span class="pill yes">✅</span></td><td>bound group 內</td></tr>
+        <tr><td><code>/tree</code> / <code>/files</code> / <code>/get</code> / <code>/find</code> / <code>/zip</code> / <code>/sendme</code></td><td><span class="pill yes">✅</span></td><td>只限自己公司 exports／workspace</td></tr>
+        <tr><td><code>/recurring dm on|off</code></td><td><span class="pill yes">✅</span></td><td>只係自己收唔收 DM copy</td></tr>
+        <tr><td><code>/recurring create|list|run|pause</code></td><td><span class="pill no">❌</span></td><td>accountingAdmin 以上</td></tr>
+        <tr><td><code>/accounts</code> / <code>/report</code> / <code>/party</code> / <code>/user</code> / <code>/dropbox backups</code></td><td><span class="pill no">❌</span></td><td>reportReader／companyAdmin 以上</td></tr>
+        <tr><td><code>/company rename|number|bank</code></td><td><span class="pill no">❌</span></td><td>companyAdmin 以上</td></tr>
+        <tr><td>DM 使用上述 client 功能</td><td><span class="pill no">❌</span></td><td>只限已綁定 group</td></tr>
+      </table>
+      <div class="note">
+        <b>Role 對照：</b>
+        <code>they_admin</code> / <code>we_super_admin</code> → company_admin；
+        <code>accountant</code> → accountingAdmin；
+        <code>viewer</code> → reportReader；
+        冇 role row 嘅 bound-group member = client_user。<br />
+        <code>/allow all</code> 只開放 group 問答，唔會提升 accounting role。
+      </div>
+    </section>
+    <footer>政行助手 · client_user Command Matrix · <a href="client-user-uml.html">返回完整 UML</a></footer>
+  </main>
+</body>
+</html>

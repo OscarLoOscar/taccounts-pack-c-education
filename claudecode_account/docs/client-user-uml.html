@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>政行助手 — client_user UML（group bind / quote / files）</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --card: #ffffff;
+      --ink: #17212b;
+      --muted: #5b6675;
+      --line: #dde3ea;
+      --accent: #0f2f3f;
+      --accent-2: #e8f1f5;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI",
+        "Noto Sans TC", sans-serif;
+    }
+    header {
+      background: var(--accent);
+      color: #fff;
+      padding: 28px 28px 24px;
+    }
+    header h1 { margin: 0 0 6px; font-size: 24px; }
+    header p { margin: 0; opacity: .82; }
+    main { max-width: 1180px; margin: 0 auto; padding: 24px; }
+    section {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 20px 22px;
+      margin-bottom: 20px;
+      box-shadow: 0 1px 2px rgba(16, 24, 40, .04);
+    }
+    h2 { margin: 0 0 4px; font-size: 19px; }
+    .sub { margin: 0 0 14px; color: var(--muted); font-size: 13.5px; }
+    .mermaid { background: #fff; border-radius: 10px; overflow: auto; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { background: var(--accent-2); font-weight: 600; }
+    code { background: #eef2f6; padding: 1px 5px; border-radius: 5px; }
+    .pill { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .yes { background: #dcfce7; color: #166534; }
+    .no { background: #fee2e2; color: #991b1b; }
+    .warn { background: #fef3c7; color: #92400e; }
+    .note { border-left: 3px solid var(--accent); padding: 8px 12px; background: #f8fafc; color: var(--muted); border-radius: 6px; }
+    footer { color: var(--muted); font-size: 12.5px; text-align: center; padding: 0 0 28px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>政行助手 WhatsApp — client_user UML</h1>
+    <p>Group bind · quote / invoice / receipt · files · recurring（test mode B）</p>
+  </header>
+
+  <main>
+    <section>
+      <h2>1. 角色同前置（client_user 只喺 bound group 生效）</h2>
+      <p class="sub">Group bind 係 admin 做嘅前置；client_user 只可以喺已綁定 group 同綁定公司內用以下功能。</p>
+      <div class="grid">
+        <div>
+          <table>
+            <tr><th>角色</th><th>重點</th></tr>
+            <tr><td><b>client_user</b>（預設 group member）</td><td>quote / invoice / receipt、file / confirm、tree/files/get/find/zip/sendme、`recurring dm on|off`；<b>DM 唔開放</b></td></tr>
+            <tr><td><b>they_admin / we_super_admin</b></td><td>map 做 company_admin；可做 accounting + filing + 公司管理</td></tr>
+            <tr><td><b>accountant</b></td><td>出單、file/confirm、report、recurring create</td></tr>
+            <tr><td><b>viewer</b></td><td>只讀 report / tree / files / OCR / status</td></tr>
+            <tr><td><b>owner / platform_admin</b></td><td>Bot-wide；做 group bind、allow、user/role 管理</td></tr>
+          </table>
+        </div>
+        <div class="note">
+          <b>client_user 唔做得：</b><br />
+          ❌ report / accounts / dashboard<br />
+          ❌ company 改名、number、bank、user/role<br />
+          ❌ recurring create / list / run / pause<br />
+          ❌ DM 出單／file（只限 bound group）<br /><br />
+          <b>client_user 做得：</b><br />
+          ✅ qty@price quote / invoice / receipt<br />
+          ✅ `/file` `/confirm` `/skip` `/edit` `/match`<br />
+          ✅ `/tree` `/files` `/get` `/find` `/zip` `/sendme`<br />
+          ✅ `/recurring dm on|off`
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>2. Group bind → client_user 可用範圍（Flow）</h2>
+      <p class="sub">Admin 綁定嘅係 issuer company；customer 係獨立 setting（可設 default，或第一次出單時自動建立）。</p>
+      <pre class="mermaid">
+flowchart TD
+  A["Admin: /group bind COMPANY"] --> B["group_bindings: issuer company + label"]
+  B --> C["Client 加入 bound group"]
+  C --> D{"client_user command"}
+
+  D -->|quote| Q1["parse qty@price items"]
+  Q1 --> Q2["冇 @ 嘅行 = 上一個 item Description"]
+  Q2 --> Q3{"有冇打 customer?"}
+  Q3 -->|有| Q4["用該 customer，並記住做 default"]
+  Q3 -->|冇| Q5["用 group default customer"]
+  Q4 --> Q6["acc quote new → quote PDF"]
+  Q5 --> Q6
+
+  D -->|invoice| I1["自動建立 + accept quote"]
+  I1 --> I2["issue invoice → invoice PDF"]
+
+  D -->|receipt| R1{"reference"}
+  R1 -->|INV / quote號| R2["standalone receipt PDF（test B）"]
+  R1 -->|items| R3["由 items 出 standalone receipt"]
+  R1 -->|RCT-...| R4["真實 payment receipt"]
+
+  D -->|files| F1["/files export folders"]
+  F1 --> F2["/get / /files next / prev"]
+  D -->|upload| U1["client 上傳圖片/PDF"]
+  U1 --> U2["upload batch"]
+  U2 --> U3["/file list → /file → /confirm"]
+
+  D -->|recurring| P1["/recurring dm on|off"]
+      </pre>
+    </section>
+
+    <section>
+      <h2>3. Quote / Invoice / Receipt Sequence</h2>
+      <p class="sub">Test mode B：receipt 只出 PDF，唔 post payment / journal。All commands 只喺 bound group 的 issuer company 內。</p>
+      <pre class="mermaid">
+sequenceDiagram
+  autonumber
+  participant Client as client_user
+  participant Bot as WhatsApp Bot
+  participant Acc as acc CLI / DB
+  participant Dropbox as Dropbox / PDF
+
+  Note over Client,Bot: Group 已綁定 COMPANY；default customer = CUSTOMER
+  Client->>Bot: quote serviceA 1@1000
+  Bot->>Bot: parse item / description
+  Bot->>Acc: quote new --customer CUSTOMER --item serviceA|1|1000
+  Acc-->>Bot: quote number
+  Bot->>Dropbox: upload quote PDF
+  Bot-->>Client: quote PDF
+
+  Client->>Bot: invoice serviceB 2@500
+  Bot->>Acc: quote new → quote accept → invoice issue
+  Acc-->>Bot: invoice number
+  Bot->>Dropbox: upload invoice PDF
+  Bot-->>Client: invoice PDF
+
+  Client->>Bot: receipt INV-...
+  alt 已有真實 receipt / payment
+    Bot->>Acc: pdf receipt --number RCT-...
+    Acc-->>Bot: real receipt PDF
+  else Test mode B（standalone）
+    Bot->>Acc: pdf receipt --invoice INV-...
+    Acc-->>Bot: standalone receipt PDF
+  end
+  Bot-->>Client: receipt PDF
+
+  Client->>Bot: receipt 202612070051101（quote 號）
+  Bot->>Acc: pdf receipt --quote 202612070051101
+  Acc-->>Bot: standalone receipt PDF
+  Bot-->>Client: receipt PDF（唔係 quotation）
+      </pre>
+    </section>
+
+    <section>
+      <h2>4. Files / Folder Listing Sequence</h2>
+      <p class="sub">`/files` 列 system exports，不是 forwarded PDF；pending uploads 用 `/file list`。</p>
+      <pre class="mermaid">
+sequenceDiagram
+  autonumber
+  participant Client as client_user
+  participant Bot as WhatsApp Bot
+  participant Acc as acc CLI / FS
+  participant Dropbox as Dropbox
+
+  Client->>Bot: /files
+  Bot->>Acc: list export folders for COMPANY
+  Acc-->>Bot: A1 invoices (N files), A2 quotations (M files)
+  Bot-->>Client: Page 1/1 · 2 entries
+
+  Client->>Bot: /get A1
+  Bot->>Acc: resolve alias A1
+  Acc-->>Bot: file path / PDF
+  Bot->>Dropbox: send file
+  Bot-->>Client: PDF
+
+  alt pagination
+    Client->>Bot: /files next
+    Bot-->>Client: Page 2/N
+    Client->>Bot: /files prev
+    Bot-->>Client: Page 1/N
+  end
+
+  Note over Client,Bot: Forwarded PDF 由 staff 發送時唔會入 client upload batch
+  Client->>Bot: 上傳 invoice/receipt 圖片/PDF
+  Bot->>Acc: upload intake
+  Acc-->>Bot: batch card
+  Bot-->>Client: batch card
+  Client->>Bot: /file list
+  Bot-->>Client: pending batch
+  Client->>Bot: /file → /confirm
+  Bot->>Acc: file + confirm
+  Acc-->>Bot: filed / posted
+  Bot-->>Client: Confirm 結果
+      </pre>
+    </section>
+
+    <section>
+      <h2>5. Domain Classes（UML Class）</h2>
+      <p class="sub">client_user 只透過 WhatsApp command 間接操作呢啲 entity；唔會直接改 company / user。</p>
+      <pre class="mermaid">
+classDiagram
+  class Company {
+    +string code
+    +string legal_name
+  }
+  class GroupBinding {
+    +string group_jid
+    +string label
+    +string customer_name
+    +bool onboarding_completed
+  }
+  class Party {
+    +string party_no
+    +string name
+    +string type
+  }
+  class Quotation {
+    +string number
+    +string status
+    +int total_cents
+    +string notes
+  }
+  class Invoice {
+    +string number
+    +string status
+    +int total_cents
+  }
+  class Receipt {
+    +string number
+    +bool standalone
+    +int total_cents
+  }
+  class UploadBatch {
+    +string id
+    +string status
+  }
+  class UploadItem {
+    +string file
+    +string status
+  }
+  class ExportFile {
+    +string type
+    +string path
+  }
+
+  GroupBinding --> Company : issuer
+  GroupBinding --> Party : default customer
+  Quotation --> Party : customer
+  Invoice --> Quotation : from quote
+  Receipt --> Invoice : from invoice
+  Receipt --> Quotation : from quote (test B)
+  UploadBatch --> UploadItem
+  UploadItem --> ExportFile
+  Company --> ExportFile
+      </pre>
+    </section>
+
+    <section>
+      <h2>6. Quote → Invoice → Receipt（State）</h2>
+      <div class="grid">
+        <div>
+          <pre class="mermaid">
+stateDiagram-v2
+  [*] --> Quote
+  Quote --> Accepted : quote accept
+  Accepted --> Invoice : invoice issue
+  Quote --> Invoice : invoice items（自動 quote + accept）
+  Invoice --> Receipt : receipt INV（test B）
+  Quote --> Receipt : receipt quote號（test B）
+  Invoice --> RealReceipt : payment record（production A）
+          </pre>
+        </div>
+        <div class="note">
+          <b>Test mode B（現時）</b><br />
+          Receipt 只係 standalone PDF：<br />
+          <code>LOBSTER_RECEIPT_MODE=standalone</code><br />
+          <code>LOBSTER_RECEIPT_OPEN=1</code>（test env）<br /><br />
+          唔會 post payment / journal。轉 production A 時改
+          <code>LOBSTER_RECEIPT_MODE=payment</code>，再實作 payment record / confirm。<br /><br />
+          <b>Default customer</b><br />
+          打 <code>quote qwe service 1@1000</code> 會記住 <code>qwe</code>；之後
+          <code>quote serviceC 2@123</code> 自動用返。多字服務名要加引號。
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>7. client_user Command Matrix</h2>
+      <table>
+        <tr><th>Command</th><th>client_user</th><th>備註</th></tr>
+        <tr><td><code>quote</code> / <code>invoice</code> / <code>receipt</code></td><td><span class="pill yes">✅</span></td><td>只限 bound group + 綁定公司；receipt 為 test B standalone</td></tr>
+        <tr><td><code>/file</code> / <code>/confirm</code> / <code>/skip</code> / <code>/edit</code> / <code>/match</code></td><td><span class="pill yes">✅</span></td><td>bound group 內</td></tr>
+        <tr><td><code>/tree</code> / <code>/files</code> / <code>/get</code> / <code>/find</code> / <code>/zip</code> / <code>/sendme</code></td><td><span class="pill yes">✅</span></td><td>只限自己公司 exports／workspace</td></tr>
+        <tr><td><code>/recurring dm on|off</code></td><td><span class="pill yes">✅</span></td><td>只係自己收唔收 DM copy</td></tr>
+        <tr><td><code>/recurring create|list|run|pause</code></td><td><span class="pill no">❌</span></td><td>accountingAdmin 以上</td></tr>
+        <tr><td><code>/accounts</code> / <code>/report</code> / <code>/party</code> / <code>/user</code> / <code>/dropbox backups</code></td><td><span class="pill no">❌</span></td><td>reportReader／companyAdmin 以上</td></tr>
+        <tr><td><code>/company rename|number|bank</code></td><td><span class="pill no">❌</span></td><td>companyAdmin 以上</td></tr>
+        <tr><td>DM 使用上述 client 功能</td><td><span class="pill no">❌</span></td><td>只限已綁定 group</td></tr>
+      </table>
+    </section>
+
+    <section>
+      <h2>8. 常見坑</h2>
+      <ul>
+        <li><b>Group 未綁公司</b>：quote / files 大部分會用唔到；先 <code>/group bind COMPANY</code>。</li>
+        <li><b>客戶名打錯</b>：會自動建立 party；下一個正確 customer 會更新 default，但舊 typo party 要人手清理。</li>
+        <li><b>多客戶 group</b>：每次打 customer；最後打嘅會成為 default。</li>
+        <li><b>Forwarded PDF</b>：staff forward 嘅文件目前唔會入 client upload batch；要 client_user 上傳，或用 CLI <code>acc upload intake</code>。</li>
+        <li><b>/files vs /file list</b>：<code>/files</code> 睇 exports；pending upload 用 <code>/file list</code>；已 filed 用 <code>/files filed</code>。</li>
+        <li><b>Receipt B</b>：唔會 post payment；production A 要改 <code>LOBSTER_RECEIPT_MODE</code>。</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer>
+    政行助手 · client_user UML · 2026-12-07 · single-file HTML（Mermaid via CDN）
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>
+    mermaid.initialize({
+      startOnLoad: true,
+      theme: "base",
+      themeVariables: {
+        primaryColor: "#e8f1f5",
+        primaryTextColor: "#17212b",
+        primaryBorderColor: "#0f2f3f",
+        lineColor: "#5b6675",
+        secondaryColor: "#f8fafc",
+        tertiaryColor: "#ffffff",
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", sans-serif',
+      },
+      flowchart: { curve: "basis" },
+      sequence: { mirrorActors: false },
+    });
+  </script>
+</body>
+</html>

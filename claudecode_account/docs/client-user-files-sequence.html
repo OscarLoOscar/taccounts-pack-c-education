@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Files / Folder Listing Sequence — client_user</title>
+  <style>
+    :root { --bg:#f6f7f9; --card:#fff; --ink:#17212b; --muted:#5b6675; --line:#dde3ea; --accent:#0f2f3f; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC",sans-serif; }
+    header { background:var(--accent); color:#fff; padding:28px; }
+    header h1 { margin:0 0 6px; font-size:24px; }
+    header p { margin:0; opacity:.82; }
+    main { max-width:1180px; margin:0 auto; padding:24px; }
+    section { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px 22px; box-shadow:0 1px 2px rgba(16,24,40,.04); }
+    .mermaid { background:#fff; border-radius:10px; overflow:auto; text-align:center; }
+    .note { border-left:3px solid var(--accent); padding:10px 14px; background:#f8fafc; color:var(--muted); border-radius:6px; margin-top:16px; font-size:14px; }
+    code { background:#eef2f6; padding:1px 5px; border-radius:5px; }
+    footer { color:var(--muted); font-size:12.5px; text-align:center; padding:18px 0 28px; }
+    a { color:#0f2f3f; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Files / Folder Listing Sequence</h1>
+    <p>client_user · /files exports · /get · pagination · upload batch → /file → /confirm</p>
+  </header>
+  <main>
+    <section>
+      <pre class="mermaid">
+sequenceDiagram
+  autonumber
+  participant Client as client_user
+  participant Bot as WhatsApp Bot
+  participant Acc as acc CLI / FS
+  participant Dropbox as Dropbox
+
+  Client->>Bot: /files
+  Bot->>Acc: list export folders for COMPANY
+  Acc-->>Bot: A1 invoices (N files), A2 quotations (M files)
+  Bot-->>Client: Page 1/1 · 2 entries
+
+  Client->>Bot: /get A1
+  Bot->>Acc: resolve alias A1
+  Acc-->>Bot: file path / PDF
+  Bot->>Dropbox: send file
+  Bot-->>Client: PDF
+
+  alt pagination
+    Client->>Bot: /files next
+    Bot-->>Client: Page 2/N
+    Client->>Bot: /files prev
+    Bot-->>Client: Page 1/N
+  end
+
+  Note over Client,Bot: Forwarded PDF 由 staff 發送時唔會入 client upload batch
+  Client->>Bot: 上傳 invoice/receipt 圖片/PDF
+  Bot->>Acc: upload intake
+  Acc-->>Bot: batch card
+  Bot-->>Client: batch card
+  Client->>Bot: /file list
+  Bot-->>Client: pending batch
+  Client->>Bot: /file → /confirm
+  Bot->>Acc: file + confirm
+  Acc-->>Bot: filed / posted
+  Bot-->>Client: Confirm 結果
+      </pre>
+      <div class="note">
+        <b>重點：</b>
+        <code>/files</code> 列 system exports（例如 <code>A1 invoices/</code>、<code>A2 quotations/</code>），
+        唔係 forwarded PDF。Pending upload 用 <code>/file list</code>；已 filed 用
+        <code>/files filed</code>。Staff forwarded 文件目前唔會自動入 intake。
+      </div>
+    </section>
+    <footer>政行助手 · client_user Files Sequence · <a href="client-user-uml.html">返回完整 UML</a></footer>
+  </main>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>
+    mermaid.initialize({ startOnLoad:true, theme:"base",
+      themeVariables:{ primaryColor:"#e8f1f5", primaryTextColor:"#17212b", primaryBorderColor:"#0f2f3f", lineColor:"#5b6675", secondaryColor:"#f8fafc", tertiaryColor:"#ffffff", fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC",sans-serif' },
+      sequence:{ mirrorActors:false } });
+  </script>
+</body>
+</html>

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Domain Classes (UML Class) — client_user</title>
+  <style>
+    :root { --bg:#f6f7f9; --card:#fff; --ink:#17212b; --muted:#5b6675; --line:#dde3ea; --accent:#0f2f3f; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC",sans-serif; }
+    header { background:var(--accent); color:#fff; padding:28px; }
+    header h1 { margin:0 0 6px; font-size:24px; }
+    header p { margin:0; opacity:.82; }
+    main { max-width:1180px; margin:0 auto; padding:24px; }
+    section { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px 22px; box-shadow:0 1px 2px rgba(16,24,40,.04); }
+    .mermaid { background:#fff; border-radius:10px; overflow:auto; text-align:center; }
+    .note { border-left:3px solid var(--accent); padding:10px 14px; background:#f8fafc; color:var(--muted); border-radius:6px; margin-top:16px; font-size:14px; }
+    code { background:#eef2f6; padding:1px 5px; border-radius:5px; }
+    footer { color:var(--muted); font-size:12.5px; text-align:center; padding:18px 0 28px; }
+    a { color:#0f2f3f; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Domain Classes（UML Class）</h1>
+    <p>client_user 透過 WhatsApp command 間接操作；唔會直接改 company / user</p>
+  </header>
+  <main>
+    <section>
+      <pre class="mermaid">
+classDiagram
+  class Company {
+    +string code
+    +string legal_name
+  }
+  class GroupBinding {
+    +string group_jid
+    +string label
+    +string customer_name
+    +bool onboarding_completed
+  }
+  class Party {
+    +string party_no
+    +string name
+    +string type
+  }
+  class Quotation {
+    +string number
+    +string status
+    +int total_cents
+    +string notes
+  }
+  class Invoice {
+    +string number
+    +string status
+    +int total_cents
+  }
+  class Receipt {
+    +string number
+    +bool standalone
+    +int total_cents
+  }
+  class UploadBatch {
+    +string id
+    +string status
+  }
+  class UploadItem {
+    +string file
+    +string status
+  }
+  class ExportFile {
+    +string type
+    +string path
+  }
+
+  GroupBinding --> Company : issuer
+  GroupBinding --> Party : default customer
+  Quotation --> Party : customer
+  Invoice --> Quotation : from quote
+  Receipt --> Invoice : from invoice
+  Receipt --> Quotation : from quote (test B)
+  UploadBatch --> UploadItem
+  UploadItem --> ExportFile
+  Company --> ExportFile
+      </pre>
+      <div class="note">
+        <b>關係重點：</b>
+        <code>GroupBinding</code> 指向 issuer <code>Company</code> 同 optional default
+        <code>Party</code>；quote/invoice 用 party_id，receipt 可以由 invoice 或 quote 生成（test B）；
+        upload batch → item → export file。client_user 只可以經 command 操作，唔會直接改 company/user。
+      </div>
+    </section>
+    <footer>政行助手 · client_user Domain Classes · <a href="client-user-uml.html">返回完整 UML</a></footer>
+  </main>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>
+    mermaid.initialize({ startOnLoad:true, theme:"base",
+      themeVariables:{ primaryColor:"#e8f1f5", primaryTextColor:"#17212b", primaryBorderColor:"#0f2f3f", lineColor:"#5b6675", secondaryColor:"#f8fafc", tertiaryColor:"#ffffff", fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC",sans-serif' } });
+  </script>
+</body>
+</html>

@@ -1,0 +1,35 @@
+{
+  "name": "lobster-accounting",
+  "version": "0.1.0",
+  "private": true,
+  "description": "政行助手 — HK SME accounting core with a WhatsApp bridge for Claude Code",
+  "type": "module",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "scripts": {
+    "acc": "node --env-file-if-exists=.env src/cli/index.ts",
+    "dev": "node --watch --env-file-if-exists=.env src/cli/index.ts",
+    "bridge": "node --env-file-if-exists=.env src/bridge/index.ts",
+    "bridge:dev": "node --watch --env-file-if-exists=.env src/bridge/index.ts",
+    "wa": "node bin/wa.mjs",
+    "test": "node --test tests/*.test.ts tests/*.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "test:coverage": "node --test --experimental-test-coverage tests/*.test.ts tests/*.test.mjs"
+  },
+  "dependencies": {
+    "baileys": "^7.0.0-rc14",
+    "commander": "^15.1.0",
+    "csv-parse": "^7.0.3",
+    "pino": "^10.4.0",
+    "playwright-core": "^1.65.1",
+    "qrcode-terminal": "^0.12.0",
+    "tesseract.js": "^7.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/qrcode-terminal": "^0.12.2",
+    "typescript": "^7.0.2"
+  }
+}

@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Group bind → client_user 可用範圍（Flow）</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --card: #ffffff;
+      --ink: #17212b;
+      --muted: #5b6675;
+      --line: #dde3ea;
+      --accent: #0f2f3f;
+      --accent-2: #e8f1f5;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI",
+        "Noto Sans TC", sans-serif;
+    }
+    header {
+      background: var(--accent);
+      color: #fff;
+      padding: 28px 28px 24px;
+    }
+    header h1 { margin: 0 0 6px; font-size: 24px; }
+    header p { margin: 0; opacity: .82; }
+    main { max-width: 1180px; margin: 0 auto; padding: 24px; }
+    section {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 20px 22px;
+      box-shadow: 0 1px 2px rgba(16, 24, 40, .04);
+    }
+    .mermaid {
+      background: #fff;
+      border-radius: 10px;
+      overflow: auto;
+      text-align: center;
+    }
+    .note {
+      border-left: 3px solid var(--accent);
+      padding: 10px 14px;
+      background: #f8fafc;
+      color: var(--muted);
+      border-radius: 6px;
+      margin-top: 16px;
+      font-size: 14px;
+    }
+    code {
+      background: #eef2f6;
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+    footer {
+      color: var(--muted);
+      font-size: 12.5px;
+      text-align: center;
+      padding: 18px 0 28px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Group bind → client_user 可用範圍（Flow）</h1>
+    <p>Admin 綁定 issuer company；customer 係獨立 setting；client_user 只限已綁定 group。</p>
+  </header>
+
+  <main>
+    <section>
+      <pre class="mermaid">
+flowchart TD
+  A["Admin: /group bind COMPANY"] --> B["group_bindings: issuer company + label"]
+  B --> C["Client 加入 bound group"]
+  C --> D{"client_user command"}
+
+  D -->|quote| Q1["parse qty@price items"]
+  Q1 --> Q2["冇 @ 嘅行 = 上一個 item Description"]
+  Q2 --> Q3{"有冇打 customer?"}
+  Q3 -->|有| Q4["用該 customer，並記住做 default"]
+  Q3 -->|冇| Q5["用 group default customer"]
+  Q4 --> Q6["acc quote new → quote PDF"]
+  Q5 --> Q6
+
+  D -->|invoice| I1["自動建立 + accept quote"]
+  I1 --> I2["issue invoice → invoice PDF"]
+
+  D -->|receipt| R1{"reference"}
+  R1 -->|INV / quote號| R2["standalone receipt PDF（test B）"]
+  R1 -->|items| R3["由 items 出 standalone receipt"]
+  R1 -->|RCT-...| R4["真實 payment receipt"]
+
+  D -->|files| F1["/files export folders"]
+  F1 --> F2["/get / /files next / prev"]
+  D -->|upload| U1["client 上傳圖片/PDF"]
+  U1 --> U2["upload batch"]
+  U2 --> U3["/file list → /file → /confirm"]
+
+  D -->|recurring| P1["/recurring dm on|off"]
+      </pre>
+
+      <div class="note">
+        <b>重點：</b>
+        <code>/group bind</code> 決定 <b>issuer company</b>（出單公司），唔係 customer。
+        Customer 可以設 group default，或者喺 quote/invoice 第一個 token 自己打；
+        打過嘅 customer 會記住做 default。<br />
+        <b>Test mode B：</b> receipt 只出 standalone PDF，唔 post payment / journal。
+        Forwarded PDF 由 staff 發送時唔會入 client upload batch；pending upload 用
+        <code>/file list</code>，exports 用 <code>/files</code>。
+      </div>
+    </section>
+    <footer>政行助手 · Group bind → client_user Flow · single-file HTML（Mermaid via CDN）</footer>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>
+    mermaid.initialize({
+      startOnLoad: true,
+      theme: "base",
+      themeVariables: {
+        primaryColor: "#e8f1f5",
+        primaryTextColor: "#17212b",
+        primaryBorderColor: "#0f2f3f",
+        lineColor: "#5b6675",
+        secondaryColor: "#f8fafc",
+        tertiaryColor: "#ffffff",
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", sans-serif',
+      },
+      flowchart: { curve: "basis" },
+    });
+  </script>
+</body>
+</html>

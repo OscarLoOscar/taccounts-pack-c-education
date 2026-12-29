@@ -1,0 +1,26 @@
+#!/bin/zsh
+# WhatsApp bridge for 政行助手. Runs the Baileys transport, the accounting
+# router, and the Claude Code natural-language fallback in one process.
+set -euo pipefail
+
+PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
+
+# launchd starts jobs with a minimal PATH. Add the runtimes the bridge and its
+# children (acc, claude, wa) need.
+export PATH="$HOME/.nvm/versions/node/v26.13.1/bin:$HOME/.nvm/versions/node/v20.20.2/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+
+NODE="${LOBSTER_NODE:-}"
+if [[ -z "$NODE" ]]; then
+  if [[ -x $HOME/.nvm/versions/node/v26.13.1/bin/node ]]; then
+    NODE=$HOME/.nvm/versions/node/v26.13.1/bin/node
+  else
+    NODE="$(command -v node || true)"
+  fi
+fi
+if [[ -z "$NODE" || ! -x "$NODE" ]]; then
+  echo "Node 26 not found; set LOBSTER_NODE or install Node 26" >&2
+  exit 1
+fi
+
+cd "$PROJECT"
+exec "$NODE" --env-file-if-exists=.env src/bridge/index.ts "$@"

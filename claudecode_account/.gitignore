@@ -1,0 +1,45 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log
+
+# Runtime data — never commit
+.locks/
+platform/*.db
+platform/*.db-*
+platform/backups/
+companies/**/*.db
+companies/**/*.db-*
+companies/**/backups/
+data/
+backups/
+exports/
+logs/
+
+# Runtime directories (may be symlinked outside the repo)
+/companies
+/platform
+/data
+/logs
+/backups
+/exports
+
+# Local secrets / credentials
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+bridge-token
+creds.json
+secrets/
+.claude/settings.local.json
+
+# Generated native helper
+bin/pdf-raster
+
+# OCR language data (fetch with scripts/fetch-ocr-data.sh)
+*.traineddata

@@ -1,0 +1,1244 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>政行助手 — Quotation / Invoice / Receipt</title>
+<style>
+  :root {
+    --ink: #1f2933;
+    --muted: #52606d;
+    --line: #d9e2ec;
+    --navy: #0f2f3f;
+    --accent: #0f766e;
+    --bg: #eef2f5;
+    --panel: #ffffff;
+    --danger: #b42318;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", "Helvetica Neue", Arial, sans-serif;
+    font-size: 14px;
+  }
+  [hidden] { display: none !important; }
+
+  .app {
+    display: grid;
+    grid-template-columns: 390px minmax(0, 1fr);
+    height: 100vh;
+  }
+  .panel {
+    background: var(--panel);
+    border-right: 1px solid var(--line);
+    padding: 18px;
+    overflow-y: auto;
+  }
+  .preview {
+    padding: 22px;
+    overflow: auto;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .brand-mark {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: var(--navy);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 800;
+    letter-spacing: 1px;
+  }
+  .brand h1 {
+    font-size: 15px;
+    margin: 0;
+    line-height: 1.2;
+  }
+  .brand p {
+    margin: 2px 0 0;
+    color: var(--muted);
+    font-size: 11px;
+  }
+
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    margin: 14px 0 18px;
+  }
+  .tab {
+    border: 1px solid var(--line);
+    background: #f8fafc;
+    color: var(--muted);
+    border-radius: 9px;
+    padding: 9px 6px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .tab.active {
+    background: var(--navy);
+    border-color: var(--navy);
+    color: #fff;
+  }
+
+  form section {
+    border-top: 1px solid var(--line);
+    padding: 13px 0;
+  }
+  form section:first-of-type { border-top: 0; padding-top: 0; }
+  form h3 {
+    margin: 0 0 10px;
+    font-size: 12px;
+    color: var(--navy);
+    text-transform: uppercase;
+    letter-spacing: .06em;
+  }
+  .grid2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+  .field > span {
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  input, select, textarea {
+    width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 7px 8px;
+    font: inherit;
+    font-size: 13px;
+    color: var(--ink);
+    background: #fff;
+  }
+  textarea { resize: vertical; min-height: 62px; }
+  input:focus, select:focus, textarea:focus {
+    outline: 2px solid rgba(15, 118, 110, .2);
+    border-color: var(--accent);
+  }
+
+  .items-editor {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .items-editor th {
+    text-align: left;
+    color: var(--muted);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    padding: 3px 3px 6px;
+  }
+  .items-editor td {
+    padding: 3px;
+    vertical-align: top;
+  }
+  .items-editor .num { text-align: right; }
+  .items-editor input { padding: 6px; font-size: 12px; }
+  .items-editor .amount-cell {
+    padding-top: 10px;
+    white-space: nowrap;
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .remove {
+    border: 0;
+    background: transparent;
+    color: var(--danger);
+    font-size: 17px;
+    cursor: pointer;
+    padding: 5px 7px;
+  }
+  .add-item {
+    margin-top: 8px;
+    border: 1px dashed var(--line);
+    background: #f8fafc;
+    color: var(--navy);
+    border-radius: 7px;
+    padding: 7px 10px;
+    cursor: pointer;
+    font-weight: 600;
+    width: 100%;
+  }
+
+  .actions {
+    display: grid;
+    grid-template-columns: 1.4fr 1fr 1fr;
+    gap: 7px;
+    margin-top: 16px;
+  }
+  .actions button {
+    border: 0;
+    border-radius: 8px;
+    padding: 10px 8px;
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  #printBtn { background: var(--navy); color: #fff; }
+  #saveBtn { background: #e6f4f1; color: var(--accent); }
+  #resetBtn { background: #fee4e2; color: var(--danger); }
+  .save-status {
+    display: block;
+    min-height: 16px;
+    margin-top: 7px;
+    color: var(--accent);
+    font-size: 11px;
+  }
+  .hint {
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.5;
+    margin: 12px 0 0;
+  }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    max-width: 210mm;
+    margin: 0 auto 14px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .fit { font-weight: 700; }
+  .fit.ok { color: var(--accent); }
+  .fit.scaled { color: #b54708; }
+  .fit.warn { color: var(--danger); }
+
+  .paper-wrap {
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    min-height: 0;
+  }
+  .paper {
+    width: 210mm;
+    height: 297mm;
+    padding: 14mm 16mm;
+    background: #fff;
+    box-shadow: 0 16px 40px rgba(15, 47, 63, .14);
+    overflow: hidden;
+    position: relative;
+    flex: 0 0 auto;
+  }
+  .doc {
+    position: relative;
+    transform-origin: top left;
+    color: var(--ink);
+  }
+
+  .watermark {
+    position: absolute;
+    top: 34%;
+    left: 3%;
+    right: 3%;
+    text-align: center;
+    font-size: 86pt;
+    font-weight: 800;
+    letter-spacing: 5pt;
+    color: #0f2f3f;
+    opacity: .06;
+    transform: rotate(-24deg);
+    pointer-events: none;
+    z-index: 0;
+  }
+  .content { position: relative; z-index: 1; }
+
+  .doc-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 20px;
+    padding-bottom: 11px;
+    border-bottom: 2px solid var(--navy);
+  }
+  .company-block { display: flex; gap: 10px; align-items: flex-start; }
+  .logo {
+    width: 46px;
+    height: 46px;
+    border-radius: 10px;
+    background: var(--navy);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 15pt;
+    font-weight: 800;
+    letter-spacing: .5pt;
+    flex: 0 0 auto;
+  }
+  .company-name { font-size: 16pt; font-weight: 800; line-height: 1.15; }
+  .company-meta {
+    margin-top: 3px;
+    color: var(--muted);
+    font-size: 8pt;
+    line-height: 1.4;
+  }
+  .doc-title { text-align: right; min-width: 165px; }
+  .doc-kind {
+    font-size: 18pt;
+    font-weight: 800;
+    color: var(--navy);
+    letter-spacing: .8pt;
+    text-transform: uppercase;
+  }
+  .doc-number { margin-top: 2px; font-size: 10pt; font-weight: 700; }
+  .doc-status {
+    display: inline-block;
+    margin-top: 5px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 2px 8px;
+    color: var(--muted);
+    font-size: 7.5pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+  }
+
+  .party-row {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr;
+    gap: 22px;
+    padding: 14px 0 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .label {
+    color: var(--muted);
+    font-size: 7.5pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+    margin-bottom: 3px;
+  }
+  .party-name { font-size: 12pt; font-weight: 700; }
+  .party-meta {
+    color: var(--muted);
+    font-size: 8.5pt;
+    line-height: 1.45;
+    margin-top: 3px;
+    white-space: pre-wrap;
+  }
+  .meta-block {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 4px 12px;
+    font-size: 9pt;
+    align-content: start;
+  }
+  .meta-block .meta-label { color: var(--muted); }
+  .meta-block .meta-value { text-align: right; font-weight: 600; }
+
+  table.doc-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 13px;
+    font-size: 9pt;
+  }
+  .doc-table thead th {
+    background: var(--navy);
+    color: #fff;
+    text-align: left;
+    padding: 6px 7px;
+    font-size: 7.5pt;
+    letter-spacing: .03em;
+    text-transform: uppercase;
+  }
+  .doc-table tbody td {
+    border-bottom: 1px solid var(--line);
+    padding: 6px 7px;
+    vertical-align: top;
+  }
+  .doc-table .num { text-align: right; white-space: nowrap; }
+  .doc-table tbody tr:nth-child(even) { background: #f8fafc; }
+
+  .totals {
+    width: 48%;
+    margin-left: auto;
+    margin-top: 10px;
+    font-size: 9pt;
+  }
+  .total-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 4px 0;
+    color: var(--muted);
+  }
+  .total-row strong { color: var(--ink); }
+  .total-row.grand {
+    border-top: 2px solid var(--navy);
+    margin-top: 4px;
+    padding-top: 7px;
+    color: var(--ink);
+    font-size: 11pt;
+    font-weight: 800;
+  }
+  .total-row.grand strong { color: var(--navy); }
+
+  .doc-section {
+    margin-top: 13px;
+    padding-top: 9px;
+    border-top: 1px solid var(--line);
+    font-size: 8.5pt;
+    color: var(--muted);
+  }
+  .doc-section .section-title {
+    color: var(--navy);
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+    font-size: 7.5pt;
+    margin-bottom: 4px;
+  }
+  .prewrap { white-space: pre-wrap; line-height: 1.45; }
+
+  .signature {
+    margin-top: 22px;
+    display: flex;
+    justify-content: flex-end;
+  }
+  .signature-box {
+    width: 46%;
+    border-top: 1px solid var(--muted);
+    padding-top: 5px;
+    color: var(--muted);
+    font-size: 8pt;
+    text-align: center;
+  }
+  .doc-footer {
+    margin-top: 18px;
+    padding-top: 7px;
+    border-top: 1px solid var(--line);
+    color: #9aa5b1;
+    text-align: center;
+    font-size: 7.5pt;
+  }
+
+  @media (max-width: 900px) {
+    .app { display: block; height: auto; }
+    .panel { border-right: 0; border-bottom: 1px solid var(--line); }
+    .preview { padding: 14px; }
+    .paper-wrap { justify-content: flex-start; }
+  }
+
+  @page { size: A4; margin: 0; }
+  @media print {
+    html, body { background: #fff; height: auto; }
+    .app { display: block; height: auto; }
+    .panel, .toolbar { display: none !important; }
+    .preview { padding: 0; overflow: visible; }
+    .paper-wrap { display: block; overflow: visible; }
+    .paper {
+      margin: 0;
+      box-shadow: none;
+      width: 210mm;
+      height: 297mm;
+      page-break-after: avoid;
+      break-after: avoid;
+    }
+    body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="panel">
+    <div class="brand">
+      <div class="brand-mark">LA</div>
+      <div>
+        <h1>政行助手 — 單據工具</h1>
+        <p>Quotation / Invoice / Receipt · A4</p>
+      </div>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button type="button" class="tab active" data-mode="quotation">報價 Quotation</button>
+      <button type="button" class="tab" data-mode="invoice">發票 Invoice</button>
+      <button type="button" class="tab" data-mode="receipt">收據 Receipt</button>
+    </div>
+
+    <form id="form" autocomplete="off">
+      <section>
+        <h3>公司資料 Company</h3>
+        <div class="field"><span>公司名稱 / Company name</span><input id="companyName" type="text"></div>
+        <div class="grid2">
+          <div class="field"><span>簡稱 / Initials</span><input id="companyInitials" type="text" maxlength="4"></div>
+          <div class="field"><span>BR number</span><input id="companyBr" type="text"></div>
+        </div>
+        <div class="field"><span>地址 / Address</span><textarea id="companyAddress" rows="2"></textarea></div>
+        <div class="grid2">
+          <div class="field"><span>電話 / Phone</span><input id="companyPhone" type="text"></div>
+          <div class="field"><span>Email</span><input id="companyEmail" type="email"></div>
+        </div>
+        <div class="field"><span>銀行資料 / Bank details（報價／發票顯示）</span><textarea id="companyBank" rows="3"></textarea></div>
+      </section>
+
+      <section>
+        <h3><span id="partyFormLabel">客戶 / Bill to</span></h3>
+        <div class="field"><span>名稱 / Name</span><input id="partyName" type="text"></div>
+        <div class="grid2">
+          <div class="field"><span>BR number</span><input id="partyBr" type="text"></div>
+          <div class="field"><span>電話 / Phone</span><input id="partyPhone" type="text"></div>
+        </div>
+        <div class="field"><span>地址 / Address</span><textarea id="partyAddress" rows="2"></textarea></div>
+        <div class="field"><span>Email</span><input id="partyEmail" type="email"></div>
+      </section>
+
+      <section>
+        <h3>單據資料 Document</h3>
+        <div class="field"><span id="docNumberLabel">報價單號 / Quote no.</span><input id="docNumber" type="text"></div>
+        <div class="grid2">
+          <div class="field"><span id="issueDateLabel">報價日期 / Issue date</span><input id="issueDate" type="date"></div>
+          <div class="field" data-show="quotation"><span>有效期 / Valid until</span><input id="validUntil" type="date"></div>
+          <div class="field" data-show="invoice"><span>到期日 / Due date</span><input id="dueDate" type="date"></div>
+        </div>
+        <div class="field" data-show="invoice"><span>報價參考 / Quote ref</span><input id="quoteRef" type="text"></div>
+        <div class="field" data-show="quotation invoice"><span>狀態 / Status</span>
+          <select id="status">
+            <option value="draft">Draft</option>
+            <option value="sent">Sent</option>
+            <option value="accepted">Accepted</option>
+            <option value="superseded">Superseded</option>
+            <option value="paid">Paid</option>
+            <option value="void">Void</option>
+          </select>
+        </div>
+        <div class="field" data-show="receipt"><span>付款方式 / Method</span>
+          <select id="paymentMethod">
+            <option value="FPS">FPS 轉數快</option>
+            <option value="Bank transfer">Bank transfer 銀行轉賬</option>
+            <option value="Cash">Cash 現金</option>
+            <option value="Cheque">Cheque 支票</option>
+            <option value="Credit card">Credit card 信用卡</option>
+            <option value="Other">Other 其他</option>
+          </select>
+        </div>
+        <div class="field" data-show="receipt"><span>銀行參考 / Reference</span><input id="bankRef" type="text"></div>
+      </section>
+
+      <section>
+        <h3><span id="itemsLabel">項目 / Description</span></h3>
+        <table class="items-editor">
+          <thead id="itemsHead"></thead>
+          <tbody id="itemRows"></tbody>
+        </table>
+        <button type="button" class="add-item" id="addItem">+ 加一行 / Add line</button>
+        <div class="field" data-show="quotation invoice" style="margin-top:10px">
+          <span>折扣 / Discount (HKD)</span>
+          <input id="discount" type="number" step="0.01" min="0" value="0">
+        </div>
+      </section>
+
+      <section>
+        <h3>備註 / Notes</h3>
+        <div class="field"><span>備註 / Notes</span><textarea id="notes" rows="3"></textarea></div>
+        <div class="field"><span>條款 / Terms</span><textarea id="terms" rows="3"></textarea></div>
+      </section>
+    </form>
+
+    <div class="actions">
+      <button type="button" id="printBtn">列印 / 儲存 PDF</button>
+      <button type="button" id="saveBtn">儲存</button>
+      <button type="button" id="resetBtn">重設</button>
+    </div>
+    <span class="save-status" id="saveStatus"></span>
+    <p class="hint">
+      列印設定：A4、Margins = None、Background graphics = On。<br>
+      內容會自動縮放至一頁 A4；如果行數太多，會顯示警告，請減少行數。
+    </p>
+  </aside>
+
+  <main class="preview">
+    <div class="toolbar">
+      <span class="fit ok" id="fitStatus">符合 A4（一頁）</span>
+      <span>預覽 · A4 210 × 297 mm</span>
+    </div>
+    <div class="paper-wrap">
+      <div class="paper" id="paper">
+        <div class="doc" id="doc"></div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+  const MODES = ['quotation', 'invoice', 'receipt'];
+  const CONFIG = {
+    quotation: {
+      title: 'QUOTATION',
+      numberLabel: '報價單號 / Quote no.',
+      partyLabel: '客戶 / Bill to',
+      itemsLabel: '項目 / Description',
+      issueDateLabel: '報價日期 / Issue date',
+      totalLabel: '報價總額 / Quote total',
+      footer: '政行助手 · Quotation',
+    },
+    invoice: {
+      title: 'INVOICE',
+      numberLabel: '發票號碼 / Invoice no.',
+      partyLabel: '客戶 / Bill to',
+      itemsLabel: '項目 / Description',
+      issueDateLabel: '發票日期 / Issue date',
+      totalLabel: '應付總額 / Amount due',
+      footer: '政行助手 · Invoice',
+    },
+    receipt: {
+      title: 'RECEIPT',
+      numberLabel: '收據號碼 / Receipt no.',
+      partyLabel: '付款人 / Received from',
+      itemsLabel: '收款項目 / Payment for',
+      issueDateLabel: '收款日期 / Payment date',
+      totalLabel: '已收款項 / Amount received',
+      footer: '政行助手 · Receipt',
+    },
+  };
+
+  const moneyFmt = new Intl.NumberFormat('en-HK', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+  function todayISO() {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  function addDaysISO(iso, days) {
+    const date = new Date(`${iso}T00:00:00.000Z`);
+    date.setUTCDate(date.getUTCDate() + days);
+    return date.toISOString().slice(0, 10);
+  }
+
+  const TODAY = todayISO();
+
+  function defaults(mode) {
+    const company = {
+      name: '政行助手有限公司',
+      initials: 'LA',
+      br: '',
+      address: '',
+      phone: '',
+      email: '',
+      bank: '銀行：HSBC\n戶口名稱：政行助手有限公司\n戶口號碼：123-456-789\nFPS：FPS-1234567',
+    };
+    const party = {
+      name: 'ABC Ltd',
+      br: '',
+      address: '',
+      phone: '',
+      email: '',
+    };
+    if (mode === 'quotation') {
+      return {
+        mode,
+        company: { ...company },
+        party: { ...party },
+        doc: {
+          number: `Q-${TODAY.replaceAll('-', '')}-01`,
+          issueDate: TODAY,
+          validUntil: addDaysISO(TODAY, 30),
+          dueDate: '',
+          quoteRef: '',
+          status: 'draft',
+          paymentMethod: '',
+          bankRef: '',
+          discount: '0',
+          notes: '報價有效期 30 日。\nQuotation valid for 30 days.',
+          terms: '付款條款：\n1. 50% 訂金，餘款於交付前支付。\n2. 所有金額以 HKD 計算。',
+        },
+        items: [
+          { description: 'Consulting service 顧問服務', qty: '1', unitPrice: '10000' },
+        ],
+      };
+    }
+    if (mode === 'invoice') {
+      return {
+        mode,
+        company: { ...company },
+        party: { ...party },
+        doc: {
+          number: `INV-${TODAY.replaceAll('-', '')}-01`,
+          issueDate: TODAY,
+          validUntil: '',
+          dueDate: addDaysISO(TODAY, 30),
+          quoteRef: '',
+          status: 'draft',
+          paymentMethod: '',
+          bankRef: '',
+          discount: '0',
+          notes: '請於付款時註明發票號碼。\nPlease quote the invoice number with your payment.',
+          terms: '付款條款：\n1. 請於到期日前付款。\n2. 所有金額以 HKD 計算。',
+        },
+        items: [
+          { description: 'Consulting service 顧問服務', qty: '1', unitPrice: '10000' },
+        ],
+      };
+    }
+    return {
+      mode,
+      company: { ...company },
+      party: { ...party },
+      doc: {
+        number: `RCT-${TODAY.replaceAll('-', '')}-01`,
+        issueDate: TODAY,
+        validUntil: '',
+        dueDate: '',
+        quoteRef: '',
+        status: 'paid',
+        paymentMethod: 'FPS',
+        bankRef: '',
+        discount: '0',
+        notes: '已收到上述款項，特此確認。\nReceived with thanks.',
+        terms: '',
+      },
+      items: [
+        { description: 'Invoice payment 發票付款', qty: '1', unitPrice: '10000' },
+      ],
+    };
+  }
+
+  function storageKey(mode) {
+    return `lobster-quick-doc-v1-${mode}`;
+  }
+
+  function loadState(mode) {
+    const fallback = defaults(mode);
+    try {
+      const raw = localStorage.getItem(storageKey(mode));
+      if (!raw) return fallback;
+      const saved = JSON.parse(raw);
+      return {
+        ...fallback,
+        ...saved,
+        company: { ...fallback.company, ...(saved.company || {}) },
+        party: { ...fallback.party, ...(saved.party || {}) },
+        doc: { ...fallback.doc, ...(saved.doc || {}) },
+        items:
+          Array.isArray(saved.items) && saved.items.length
+            ? saved.items
+            : fallback.items,
+      };
+    } catch {
+      return fallback;
+    }
+  }
+
+  let mode = 'quotation';
+  let state = loadState(mode);
+  let saveTimer = null;
+
+  const $ = (id) => document.getElementById(id);
+  const form = $('form');
+  const itemRows = $('itemRows');
+  const itemsHead = $('itemsHead');
+  const fitStatus = $('fitStatus');
+  const saveStatus = $('saveStatus');
+
+  function esc(value) {
+    return String(value ?? '')
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#39;');
+  }
+
+  function numberValue(value) {
+    const n = Number(String(value ?? '').replace(/,/g, ''));
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  function money(value) {
+    return `HK$ ${moneyFmt.format(numberValue(value))}`;
+  }
+
+  function formatQty(value) {
+    const n = numberValue(value);
+    return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(3)));
+  }
+
+  function itemAmount(item) {
+    if (mode === 'receipt') return numberValue(item.unitPrice);
+    return numberValue(item.qty) * numberValue(item.unitPrice);
+  }
+
+  function subtotal() {
+    return state.items.reduce((sum, item) => sum + itemAmount(item), 0);
+  }
+
+  function discountAmount() {
+    if (mode === 'receipt') return 0;
+    return Math.max(0, numberValue(state.doc.discount));
+  }
+
+  function totalAmount() {
+    return Math.max(0, subtotal() - discountAmount());
+  }
+
+  function val(id) {
+    const el = $(id);
+    return el ? el.value : '';
+  }
+
+  function setVal(id, value) {
+    const el = $(id);
+    if (el) el.value = value ?? '';
+  }
+
+  function readForm() {
+    state.company = {
+      name: val('companyName'),
+      initials: val('companyInitials'),
+      br: val('companyBr'),
+      address: val('companyAddress'),
+      phone: val('companyPhone'),
+      email: val('companyEmail'),
+      bank: val('companyBank'),
+    };
+    state.party = {
+      name: val('partyName'),
+      br: val('partyBr'),
+      address: val('partyAddress'),
+      phone: val('partyPhone'),
+      email: val('partyEmail'),
+    };
+    state.doc = {
+      number: val('docNumber'),
+      issueDate: val('issueDate'),
+      validUntil: val('validUntil'),
+      dueDate: val('dueDate'),
+      quoteRef: val('quoteRef'),
+      status: val('status'),
+      paymentMethod: val('paymentMethod'),
+      bankRef: val('bankRef'),
+      discount: val('discount'),
+      notes: val('notes'),
+      terms: val('terms'),
+    };
+  }
+
+  function writeForm() {
+    setVal('companyName', state.company.name);
+    setVal('companyInitials', state.company.initials);
+    setVal('companyBr', state.company.br);
+    setVal('companyAddress', state.company.address);
+    setVal('companyPhone', state.company.phone);
+    setVal('companyEmail', state.company.email);
+    setVal('companyBank', state.company.bank);
+    setVal('partyName', state.party.name);
+    setVal('partyBr', state.party.br);
+    setVal('partyAddress', state.party.address);
+    setVal('partyPhone', state.party.phone);
+    setVal('partyEmail', state.party.email);
+    setVal('docNumber', state.doc.number);
+    setVal('issueDate', state.doc.issueDate);
+    setVal('validUntil', state.doc.validUntil);
+    setVal('dueDate', state.doc.dueDate);
+    setVal('quoteRef', state.doc.quoteRef);
+    setVal('status', state.doc.status || 'draft');
+    setVal('paymentMethod', state.doc.paymentMethod || 'FPS');
+    setVal('bankRef', state.doc.bankRef);
+    setVal('discount', state.doc.discount ?? '0');
+    setVal('notes', state.doc.notes);
+    setVal('terms', state.doc.terms);
+  }
+
+  function applyModeUI() {
+    const cfg = CONFIG[mode];
+    $('partyFormLabel').textContent = cfg.partyLabel;
+    $('docNumberLabel').textContent = cfg.numberLabel;
+    $('itemsLabel').textContent = cfg.itemsLabel;
+    $('issueDateLabel').textContent = cfg.issueDateLabel;
+    document.querySelectorAll('[data-show]').forEach((el) => {
+      el.hidden = !el.dataset.show.split(/\s+/).includes(mode);
+    });
+    document.querySelectorAll('.tab').forEach((tab) => {
+      tab.classList.toggle('active', tab.dataset.mode === mode);
+    });
+    itemsHead.innerHTML =
+      mode === 'receipt'
+        ? '<tr><th>#</th><th>項目 / Description</th><th class="num">金額 / Amount</th><th></th></tr>'
+        : '<tr><th>#</th><th>項目 / Description</th><th class="num">數量 / Qty</th><th class="num">單價 / Unit</th><th class="num">金額 / Amount</th><th></th></tr>';
+  }
+
+  function renderItemRows() {
+    const isReceipt = mode === 'receipt';
+    itemRows.innerHTML = state.items
+      .map((item, index) => {
+        const amountCell = isReceipt
+          ? ''
+          : `<td class="num amount-cell" data-amount="${index}">${money(itemAmount(item))}</td>`;
+        return `
+          <tr>
+            <td>${index + 1}</td>
+            <td><input type="text" data-index="${index}" data-field="description" value="${esc(item.description)}" placeholder="項目 / Description"></td>
+            ${isReceipt ? '' : `<td class="num"><input type="number" step="any" min="0" data-index="${index}" data-field="qty" value="${esc(item.qty)}"></td>`}
+            <td class="num"><input type="number" step="0.01" min="0" data-index="${index}" data-field="unitPrice" value="${esc(item.unitPrice)}"></td>
+            ${amountCell}
+            <td class="num"><button type="button" class="remove" data-remove="${index}" title="移除">×</button></td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  function updateItemAmounts() {
+    if (mode === 'receipt') return;
+    document.querySelectorAll('[data-amount]').forEach((cell) => {
+      const index = Number(cell.dataset.amount);
+      cell.textContent = money(itemAmount(state.items[index]));
+    });
+  }
+
+  function watermarkFor() {
+    const status = (state.doc.status || '').toLowerCase();
+    if (status === 'void') return 'VOID';
+    if (mode === 'quotation') {
+      if (status === 'accepted') return 'ACCEPTED';
+      if (status === 'superseded') return 'SUPERSEDED';
+    }
+    if (mode === 'invoice' && status === 'paid') return 'PAID';
+    return '';
+  }
+
+  function statusLabel() {
+    if (mode === 'receipt') return 'RECEIVED';
+    return (state.doc.status || 'draft').toUpperCase();
+  }
+
+  function metaRows() {
+    const rows = [];
+    if (mode === 'receipt') {
+      rows.push(['收款日期 / Date', state.doc.issueDate || '-']);
+      rows.push(['付款方式 / Method', state.doc.paymentMethod || '-']);
+      rows.push(['銀行參考 / Reference', state.doc.bankRef || '-']);
+    } else {
+      rows.push([mode === 'quotation' ? '報價日期 / Issue date' : '發票日期 / Issue date', state.doc.issueDate || '-']);
+      if (mode === 'quotation') {
+        rows.push(['有效期 / Valid until', state.doc.validUntil || '-']);
+      } else {
+        rows.push(['到期日 / Due date', state.doc.dueDate || '-']);
+        rows.push(['報價參考 / Quote', state.doc.quoteRef || '-']);
+      }
+    }
+    rows.push(['貨幣 / Currency', 'HKD']);
+    return rows;
+  }
+
+  function partyMeta() {
+    return [
+      state.party.br ? `BR ${state.party.br}` : '',
+      state.party.address,
+      state.party.phone,
+      state.party.email,
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  function companyMeta() {
+    return [
+      state.company.br ? `BR ${state.company.br}` : '',
+      state.company.address,
+      state.company.phone,
+      state.company.email,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
+
+  function renderPreview() {
+    const cfg = CONFIG[mode];
+    const isReceipt = mode === 'receipt';
+    const watermark = watermarkFor();
+    const discount = discountAmount();
+    const subtotalCents = subtotal();
+
+    const itemHtml = state.items
+      .map((item, index) => {
+        if (isReceipt) {
+          return `<tr>
+            <td>${index + 1}</td>
+            <td>${esc(item.description || '-')}</td>
+            <td class="num">${money(itemAmount(item))}</td>
+          </tr>`;
+        }
+        return `<tr>
+          <td>${index + 1}</td>
+          <td>${esc(item.description || '-')}</td>
+          <td class="num">${formatQty(item.qty)}</td>
+          <td class="num">${money(item.unitPrice)}</td>
+          <td class="num">${money(itemAmount(item))}</td>
+        </tr>`;
+      })
+      .join('');
+
+    const metaHtml = metaRows()
+      .map(
+        ([label, value]) =>
+          `<div class="meta-label">${esc(label)}</div><div class="meta-value">${esc(value)}</div>`,
+      )
+      .join('');
+
+    const bankHtml =
+      !isReceipt && state.company.bank.trim()
+        ? `<section class="doc-section">
+            <div class="section-title">付款資料 / Payment details</div>
+            <div class="prewrap">${esc(state.company.bank)}</div>
+          </section>`
+        : '';
+
+    const notesHtml = state.doc.notes.trim()
+      ? `<section class="doc-section">
+          <div class="section-title">備註 / Notes</div>
+          <div class="prewrap">${esc(state.doc.notes)}</div>
+        </section>`
+      : '';
+
+    const termsHtml = state.doc.terms.trim()
+      ? `<section class="doc-section">
+          <div class="section-title">條款 / Terms</div>
+          <div class="prewrap">${esc(state.doc.terms)}</div>
+        </section>`
+      : '';
+
+    const discountHtml =
+      !isReceipt && discount > 0
+        ? `<div class="total-row"><span>折扣 / Discount</span><strong>- ${money(discount)}</strong></div>`
+        : '';
+
+    const tableHead = isReceipt
+      ? '<tr><th>#</th><th>收款項目 / Payment for</th><th class="num">金額 / Amount</th></tr>'
+      : '<tr><th>#</th><th>項目 / Description</th><th class="num">數量 / Qty</th><th class="num">單價 / Unit</th><th class="num">金額 / Amount</th></tr>';
+
+    $('doc').innerHTML = `
+      ${watermark ? `<div class="watermark">${esc(watermark)}</div>` : ''}
+      <div class="content">
+        <header class="doc-header">
+          <div class="company-block">
+            <div class="logo">${esc(state.company.initials || 'LA')}</div>
+            <div>
+              <div class="company-name">${esc(state.company.name || '公司名稱')}</div>
+              <div class="company-meta">${esc(companyMeta() || '-')}</div>
+            </div>
+          </div>
+          <div class="doc-title">
+            <div class="doc-kind">${esc(cfg.title)}</div>
+            <div class="doc-number">${esc(state.doc.number || '-')}</div>
+            <div class="doc-status">${esc(statusLabel())}</div>
+          </div>
+        </header>
+
+        <div class="party-row">
+          <div>
+            <div class="label">${esc(cfg.partyLabel)}</div>
+            <div class="party-name">${esc(state.party.name || '-')}</div>
+            <div class="party-meta">${esc(partyMeta() || '-')}</div>
+          </div>
+          <div class="meta-block">${metaHtml}</div>
+        </div>
+
+        <table class="doc-table">
+          <thead>${tableHead}</thead>
+          <tbody>${itemHtml || `<tr><td colspan="${isReceipt ? 3 : 5}">-</td></tr>`}</tbody>
+        </table>
+
+        <div class="totals">
+          <div class="total-row"><span>小計 / Subtotal</span><strong>${money(subtotalCents)}</strong></div>
+          ${discountHtml}
+          <div class="total-row grand"><span>${esc(cfg.totalLabel)}</span><strong>${money(totalAmount())}</strong></div>
+        </div>
+
+        ${bankHtml}
+        ${notesHtml}
+        ${termsHtml}
+
+        <div class="signature">
+          <div class="signature-box">授權簽署 / Authorised signature</div>
+        </div>
+        <footer class="doc-footer">${esc(cfg.footer)} · ${esc(state.doc.number || '')}</footer>
+      </div>
+    `;
+
+    fitToA4();
+  }
+
+  function fitToA4() {
+    const paper = $('paper');
+    const doc = $('doc');
+    if (!paper || !doc) return;
+
+    doc.style.transform = 'none';
+    doc.style.width = '100%';
+
+    const paperStyle = getComputedStyle(paper);
+    const availableHeight =
+      paper.clientHeight -
+      parseFloat(paperStyle.paddingTop) -
+      parseFloat(paperStyle.paddingBottom);
+
+    const naturalHeight = doc.scrollHeight;
+    let scale = 1;
+
+    if (naturalHeight > availableHeight && availableHeight > 0) {
+      scale = Math.max(0.55, availableHeight / naturalHeight);
+      doc.style.width = `${100 / scale}%`;
+      doc.style.transform = `scale(${scale})`;
+
+      const visualHeight = doc.getBoundingClientRect().height;
+      if (visualHeight > availableHeight) {
+        scale = Math.max(0.55, scale * (availableHeight / visualHeight));
+        doc.style.width = `${100 / scale}%`;
+        doc.style.transform = `scale(${scale})`;
+      }
+    }
+
+    const finalHeight = doc.getBoundingClientRect().height;
+    if (finalHeight > availableHeight + 1) {
+      fitStatus.textContent = `⚠️ 內容超過 A4（已縮至 ${Math.round(scale * 100)}%），請減少行數`;
+      fitStatus.className = 'fit warn';
+    } else if (scale < 0.999) {
+      fitStatus.textContent = `已自動縮小至 ${Math.round(scale * 100)}% 以符合 A4`;
+      fitStatus.className = 'fit scaled';
+    } else {
+      fitStatus.textContent = '符合 A4（一頁）';
+      fitStatus.className = 'fit ok';
+    }
+  }
+
+  function saveNow() {
+    readForm();
+    try {
+      localStorage.setItem(storageKey(mode), JSON.stringify(state));
+      saveStatus.textContent = '已儲存';
+      window.setTimeout(() => {
+        if (saveStatus.textContent === '已儲存') saveStatus.textContent = '';
+      }, 1600);
+    } catch {
+      saveStatus.textContent = '儲存失敗（localStorage 不可用）';
+    }
+  }
+
+  function scheduleSave() {
+    window.clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(saveNow, 350);
+  }
+
+  function switchMode(nextMode) {
+    if (!MODES.includes(nextMode) || nextMode === mode) return;
+    saveNow();
+    mode = nextMode;
+    state = loadState(mode);
+    applyModeUI();
+    writeForm();
+    renderItemRows();
+    renderPreview();
+  }
+
+  form.addEventListener('input', (event) => {
+    if (event.target.closest('#itemRows')) return;
+    readForm();
+    scheduleSave();
+    renderPreview();
+  });
+  form.addEventListener('change', (event) => {
+    if (event.target.closest('#itemRows')) return;
+    readForm();
+    scheduleSave();
+    renderPreview();
+  });
+
+  itemRows.addEventListener('input', (event) => {
+    const input = event.target.closest('input[data-index]');
+    if (!input) return;
+    const index = Number(input.dataset.index);
+    const field = input.dataset.field;
+    if (!state.items[index]) return;
+    state.items[index][field] = input.value;
+    updateItemAmounts();
+    scheduleSave();
+    renderPreview();
+  });
+
+  itemRows.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-remove]');
+    if (!button) return;
+    const index = Number(button.dataset.remove);
+    state.items.splice(index, 1);
+    if (!state.items.length) {
+      state.items.push({ description: '', qty: '1', unitPrice: '' });
+    }
+    renderItemRows();
+    renderPreview();
+    scheduleSave();
+  });
+
+  $('addItem').addEventListener('click', () => {
+    readForm();
+    state.items.push({ description: '', qty: '1', unitPrice: '' });
+    renderItemRows();
+    renderPreview();
+    scheduleSave();
+  });
+
+  document.querySelectorAll('.tab').forEach((tab) => {
+    tab.addEventListener('click', () => switchMode(tab.dataset.mode));
+  });
+
+  $('printBtn').addEventListener('click', () => {
+    readForm();
+    renderPreview();
+    fitToA4();
+    window.print();
+  });
+
+  $('saveBtn').addEventListener('click', () => {
+    saveNow();
+    saveStatus.textContent = '已儲存';
+  });
+
+  $('resetBtn').addEventListener('click', () => {
+    if (!window.confirm('確定重設呢個模式嘅資料？')) return;
+    localStorage.removeItem(storageKey(mode));
+    state = defaults(mode);
+    writeForm();
+    renderItemRows();
+    renderPreview();
+    saveStatus.textContent = '已重設';
+  });
+
+  window.addEventListener('beforeprint', fitToA4);
+  window.addEventListener('resize', () => {
+    window.clearTimeout(window.__fitTimer);
+    window.__fitTimer = window.setTimeout(fitToA4, 120);
+  });
+
+  applyModeUI();
+  writeForm();
+  renderItemRows();
+  renderPreview();
+</script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+#!/bin/zsh
+# WhatsApp CLI shim. The 0600 bridge token is read from
+# $LOBSTER_BRIDGE_HOME/bridge-token (default ~/.claudecode-accounting).
+set -euo pipefail
+
+PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
+export PATH="$HOME/.nvm/versions/node/v26.13.1/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+
+NODE="${LOBSTER_NODE:-}"
+if [[ -z "$NODE" ]]; then
+  if [[ -x $HOME/.nvm/versions/node/v26.13.1/bin/node ]]; then
+    NODE=$HOME/.nvm/versions/node/v26.13.1/bin/node
+  else
+    NODE="$(command -v node || true)"
+  fi
+fi
+if [[ -z "$NODE" || ! -x "$NODE" ]]; then
+  echo "Node 26 not found; set LOBSTER_NODE or install Node 26" >&2
+  exit 1
+fi
+
+cd "$PROJECT"
+exec "$NODE" bin/wa.mjs "$@"
