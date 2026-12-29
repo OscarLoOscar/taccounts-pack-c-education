@@ -11,9 +11,12 @@
  *
  * 鐵律：所有表含 companyId；正式分錄一律經 postEntry()；關鍵操作寫 audit_log。
  */
+import { createHash } from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
 import type { EducationDiscountType, EducationPlanType } from "@/generated/prisma/client";
 import { prisma } from "@/server/db";
+import { renderParentStatementHtml, renderTimetableHtml } from "@/server/pdf/education";
+import { renderHtmlToPdf } from "@/server/pdf/render";
 import {
   createTradeDocument,
   issueTradeDocument,
@@ -1746,4 +1749,88 @@ export async function buildTimetableData(companyId: string, options: { classId?:
     startDate: formatDate(klass.startDate) ?? "-",
     endDate: formatDate(klass.endDate) ?? "-",
   }));
+}
+
+// ============================================================
+// parties (for parent statement / trade document UI)
+// ============================================================
+
+export async function listParties(companyId: string) {
+  return prisma.party.findMany({
+    where: { companyId },
+    select: { id: true, name: true, phone: true, email: true, externalId: true },
+    orderBy: { name: "asc" },
+  });
+}
+
+// ============================================================
+// PDF: parent statement / timetable
+// ============================================================
+
+function sha256Hex(buffer: Buffer): string {
+  return createHash("sha256").update(buffer).digest("hex");
+}
+
+function generatedAtStamp(): string {
+  return new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC";
+}
+
+/** 家長月結對帳單 PDF（buildParentStatementView → renderParentStatementHtml → PDF） */
+export async function generateParentStatementPdf(input: {
+  companyId: string;
+  partyId: string;
+  period: string;
+}) {
+  const view = await buildParentStatementView(input);
+  const company = await prisma.company.findUniqueOrThrow({
+    where: { id: input.companyId },
+    select: { name: true, code: true },
+  });
+  const html = renderParentStatementHtml({
+    period: input.period,
+    party: view.party,
+    company,
+    students: view.students,
+    tuitionInvoices: view.tuitionInvoices,
+    generatedAt: generatedAtStamp(),
+  });
+  const buffer = await renderHtmlToPdf(html);
+  const safeName =
+    view.party.name.replace(/[^\p{L}\p{N}_-]+/gu, "_").slice(0, 40) || "parent";
+  return {
+    filename: `${company.code}-parent-statement-${input.period}-${safeName}.pdf`,
+    buffer,
+    sha256: sha256Hex(buffer),
+    sizeBytes: buffer.length,
+  };
+}
+
+/** 班別時間表 PDF（buildTimetableData → renderTimetableHtml → PDF） */
+export async function generateTimetablePdf(input: {
+  companyId: string;
+  classId?: string | null;
+  title?: string | null;
+}) {
+  const entries = await buildTimetableData(
+    input.companyId,
+    input.classId ? { classId: input.classId } : {},
+  );
+  const company = await prisma.company.findUniqueOrThrow({
+    where: { id: input.companyId },
+    select: { name: true, code: true },
+  });
+  const title = input.title?.trim() || `${company.name} 班別時間表`;
+  const html = renderTimetableHtml({
+    title,
+    company,
+    entries,
+    generatedAt: generatedAtStamp(),
+  });
+  const buffer = await renderHtmlToPdf(html);
+  return {
+    filename: `${company.code}-timetable.pdf`,
+    buffer,
+    sha256: sha256Hex(buffer),
+    sizeBytes: buffer.length,
+  };
 }

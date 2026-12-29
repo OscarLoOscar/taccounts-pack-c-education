@@ -19,12 +19,15 @@ import {
   createTuitionReceipt,
   createTutor,
   enrollStudent,
+  generateParentStatementPdf,
+  generateTimetablePdf,
   generateTuitionInvoice,
   listAttendance,
   listClasses,
   listCourses,
   listEnrollments,
   listMakeups,
+  listParties,
   listStudents,
   listTuitionInvoices,
   listTuitionReceipts,
@@ -483,6 +486,58 @@ export const educationRouter = router({
             recordAttendance: input.recordAttendance === true,
           });
           return { makeup };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+
+  /** 往來對象（家長／付款人）：用於家長對帳單及貿易文件 */
+  party: router({
+    list: authed.query(async ({ ctx }) => {
+      const companyId = requireCompany(ctx.session.activeCompanyId);
+      return { parties: await listParties(companyId) };
+    }),
+  }),
+
+  /** 家長月結對帳單 PDF */
+  statement: router({
+    pdf: authed
+      .input(z.object({ partyId: z.string().min(1), period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "期間格式應為 YYYY-MM") }))
+      .query(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const result = await generateParentStatementPdf({ companyId, ...input });
+          return {
+            filename: result.filename,
+            sha256: result.sha256,
+            sizeBytes: result.sizeBytes,
+            pdfBase64: result.buffer.toString("base64"),
+          };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+
+  /** 班別時間表 PDF */
+  timetable: router({
+    pdf: authed
+      .input(z.object({ classId: z.string().optional(), title: z.string().max(120).optional() }).optional())
+      .query(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const result = await generateTimetablePdf({
+            companyId,
+            classId: input?.classId ?? null,
+            title: input?.title ?? null,
+          });
+          return {
+            filename: result.filename,
+            sha256: result.sha256,
+            sizeBytes: result.sizeBytes,
+            pdfBase64: result.buffer.toString("base64"),
+          };
         } catch (e) {
           mapError(e);
         }

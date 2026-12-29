@@ -31,6 +31,19 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     ],
   },
   {
+    title: "🎓 教育管理",
+    items: [
+      { href: "/dashboard/students", label: "🎓 學生管理", icon: "graduation" },
+      { href: "/dashboard/tutors", label: "🧑‍🏫 導師管理", icon: "users" },
+      { href: "/dashboard/courses", label: "📚 課程同班別", icon: "book" },
+      { href: "/dashboard/enrollments", label: "📝 報讀管理", icon: "pen" },
+      { href: "/dashboard/tuition", label: "💰 學費單", icon: "receipt" },
+      { href: "/dashboard/receipts", label: "🧾 收據核對", icon: "clipboard" },
+      { href: "/dashboard/attendance", label: "🗓️ 點名同補堂", icon: "calendar" },
+      { href: "/dashboard/quotations", label: "📄 報價／發票／收據／對帳單", icon: "fileText" },
+    ],
+  },
+  {
     title: "📊 財務報表同核對",
     items: [
       { href: "/dashboard/ledger", label: "🧮 帳目核對", icon: "table" },

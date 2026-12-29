@@ -9,6 +9,7 @@ import { formatMoney, friendlyError } from "@/lib/display";
 import { markOnboardingStep } from "@/lib/onboarding";
 import { defaultFilter, resolveRange } from "@/lib/period-range";
 import { PeriodFilterBar } from "@/components/period-filter";
+import { ReportPdfExport } from "@/components/report-pdf-export";
 
 /** 資產負債表 + 損益表（快照增量模型產出，含會計恆等式驗證） */
 export function Reports() {
@@ -220,6 +221,8 @@ export function Reports() {
           <CashFlow startPeriod={range.startPeriod} endPeriod={range.endPeriod} />
         </>
       )}
+
+      <ReportPdfExport />
     </div>
   );
 }
