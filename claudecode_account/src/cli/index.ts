@@ -50,6 +50,7 @@ import { registerWeb } from './web.ts';
 import { registerInstallment } from './installment.ts';
 import { registerStatement } from './statement.ts';
 import { registerReportPdf } from './report-pdf.ts';
+import { registerEducation } from './education.ts';
 import { chineseCliPath, translateCliArgs } from './command-names.ts';
 import {
   getDropboxAppKey,
@@ -687,6 +688,7 @@ registerWeb(program);
 registerInstallment(program);
 registerStatement(program);
 registerReportPdf(program);
+registerEducation(program);
 
 try {
   await program.parseAsync([
