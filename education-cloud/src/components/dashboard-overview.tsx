@@ -60,16 +60,16 @@ export function DashboardOverview({ isAdmin = false }: { isAdmin?: boolean }) {
       {/* Page header：每頁唯一 Primary = 記一筆帳 */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">claudecode_account Dashboard</h1>
-          <p className="mt-1 text-sm text-slate-500">公司概覽 · 期間 {period}</p>
+          <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">🏫 教育中心總覽</h1>
+          <p className="mt-1 text-sm text-slate-500">📅 期間 {period}</p>
         </div>
         <ButtonLink
           href="/dashboard/entries/new"
           variant="primary"
-          aria-label="記一筆帳（新增分錄）"
+          aria-label="✏️ 記一筆收支"
           icon={<Icon name="plus" size={16} />}
         >
-          記一筆帳
+          ✏️ 記一筆收支
         </ButtonLink>
       </div>
 
@@ -165,7 +165,7 @@ export function DashboardOverview({ isAdmin = false }: { isAdmin?: boolean }) {
         >
           <span>{successMsg}</span>
           <Link href="/dashboard/entries" className="font-medium underline">
-            睇帳目紀錄
+            📒 睇收支紀錄
           </Link>
         </div>
       )}
@@ -173,14 +173,14 @@ export function DashboardOverview({ isAdmin = false }: { isAdmin?: boolean }) {
       {/* 最近帳目 table */}
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
         <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-5">
-          <h2 className="font-semibold text-slate-900">最近帳目</h2>
+          <h2 className="font-semibold text-slate-900">🧾 最近帳目</h2>
           <ButtonLink
             href="/dashboard/entries"
             variant="secondary"
             size="sm"
             icon={<Icon name="list" size={14} />}
           >
-            睇全部帳目紀錄
+            📒 睇全部帳目紀錄
           </ButtonLink>
         </div>
         {entries.data && entries.data.entries.length > 0 ? (
@@ -237,7 +237,7 @@ export function DashboardOverview({ isAdmin = false }: { isAdmin?: boolean }) {
                             size="sm"
                             icon={<Icon name="eye" size={14} />}
                           >
-                            睇明細
+                            👀 睇明細
                           </ButtonLink>
                           {isAdmin && e.status !== "VOID" && (
                             <Button
@@ -255,7 +255,7 @@ export function DashboardOverview({ isAdmin = false }: { isAdmin?: boolean }) {
                                 })
                               }
                             >
-                              作廢呢筆帳
+                              🗑️ 作廢呢筆帳
                             </Button>
                           )}
                         </div>
@@ -270,7 +270,7 @@ export function DashboardOverview({ isAdmin = false }: { isAdmin?: boolean }) {
           <p className="px-5 py-6 text-sm text-slate-400">載入中…</p>
         ) : (
           <div className="px-5 py-8 text-center text-sm text-slate-500">
-            仲未有帳目紀錄。撳上面「記一筆帳」開始入第一筆。
+            仲未有帳目紀錄。撳上面「✏️ 記一筆收支」開始入第一筆。
           </div>
         )}
       </section>
@@ -281,7 +281,7 @@ export function DashboardOverview({ isAdmin = false }: { isAdmin?: boolean }) {
         open={voidTarget !== null}
         title={`作廢呢筆帳 #${String(voidTarget?.entryNo ?? 0).padStart(3, "0")}？`}
         caption="作廢後唔可以喺畫面還原"
-        confirmLabel="確認作廢呢筆帳"
+        confirmLabel="✅ 確認作廢呢筆帳"
         loading={voidMutation.isPending}
         onConfirm={confirmVoid}
         onCancel={() => {

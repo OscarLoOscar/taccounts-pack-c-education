@@ -14,20 +14,20 @@ export function OnboardingChecklist({ hasEntries }: { hasEntries: boolean }) {
   const steps = [
     {
       key: "entry",
-      title: "記第一筆帳",
-      description: "例如：銀行收到客戶 $1,000",
+      title: "記第一筆收支",
+      description: "例如：銀行收到家長交學費 $1,000",
       done: hasEntries,
       href: "/dashboard/entries/new",
-      action: "記一筆帳",
+      action: "✏️ 記一筆收支",
       icon: "plus" as const,
     },
     {
       key: "report",
-      title: "睇公司賺幾多",
-      description: "打開報告，睇收入、支出同賺蝕",
+      title: "睇中心賺幾多",
+      description: "打開財務報表，睇學費收入、支出同賺蝕",
       done: state.reportViewed,
       href: "/dashboard/reports",
-      action: "睇報告",
+      action: "📊 睇財務報表",
       icon: "chart" as const,
     },
     {
@@ -36,7 +36,7 @@ export function OnboardingChecklist({ hasEntries }: { hasEntries: boolean }) {
       description: "逐筆重新核對防改紀錄",
       done: state.verifyRan,
       href: "/dashboard/verify",
-      action: "做防改檢查",
+      action: "🔐 做防改檢查",
       icon: "shield" as const,
     },
   ];
@@ -48,7 +48,7 @@ export function OnboardingChecklist({ hasEntries }: { hasEntries: boolean }) {
       data-testid="onboarding-checklist"
       className="rounded-xl border border-blue-200 bg-white p-4 sm:p-5"
     >
-      <h2 className="text-sm font-semibold text-slate-900">3 步完成設定</h2>
+      <h2 className="text-sm font-semibold text-slate-900">🚀 3 步完成設定</h2>
       <ol className="mt-3 grid gap-3 md:grid-cols-3">
         {steps.map((step, index) => (
           <li

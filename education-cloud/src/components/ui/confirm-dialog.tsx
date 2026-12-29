@@ -15,7 +15,7 @@ export function ConfirmDialog({
   children,
   consequence,
   confirmLabel,
-  cancelLabel = "取消",
+  cancelLabel = "↩️ 取消",
   confirmVariant = "dangerSolid",
   loading = false,
   onConfirm,

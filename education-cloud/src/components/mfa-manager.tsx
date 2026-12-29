@@ -72,7 +72,7 @@ export function MfaManager() {
       <div className="bg-white rounded-xl border border-slate-200 p-6">
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="font-semibold">登入雙重認證（驗證器 App）</h2>
+            <h2 className="font-semibold">🔑 登入雙重認證（驗證器 App）</h2>
             <p className="text-xs text-slate-500 mt-1">
               開啟後，每次登入除咗密碼，仲要輸入手機驗證器 App 顯示嘅 6 位數字。
             </p>
@@ -103,7 +103,7 @@ export function MfaManager() {
               icon={<Icon name="key" size={16} />}
               onClick={begin}
             >
-              開始設定雙重認證
+              🔐 開始設定雙重認證
             </Button>
           </div>
         )}
@@ -137,7 +137,7 @@ export function MfaManager() {
               icon={<Icon name="shield" size={16} />}
               onClick={confirm}
             >
-              確認並開啟雙重認證
+              ✅ 確認並開啟雙重認證
             </Button>
           </div>
         )}
@@ -166,7 +166,7 @@ export function MfaManager() {
               icon={<Icon name="trash" size={16} />}
               onClick={disable}
             >
-              停用雙重認證
+              🛑 停用雙重認證
             </Button>
           </div>
         )}

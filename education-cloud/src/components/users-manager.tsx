@@ -83,7 +83,7 @@ export function UsersManager() {
                     icon={<Icon name={m.isFrozen ? "check" : "lock"} size={14} />}
                     onClick={() => setTarget({ userId: m.userId, email: m.email, frozen: !m.isFrozen })}
                   >
-                    {m.isFrozen ? "解凍帳號" : "凍結帳號"}
+                    {m.isFrozen ? "🔓 解凍帳號" : "🔒 凍結帳號"}
                   </Button>
                 </td>
               </tr>
@@ -99,7 +99,7 @@ export function UsersManager() {
         open={target !== null}
         title={target?.frozen ? `凍結帳號 ${target.email}？` : `解凍帳號 ${target?.email}？`}
         caption={target?.frozen ? "凍結後會即刻生效" : "解凍後對方可以再次登入"}
-        confirmLabel={target?.frozen ? "確認凍結帳號" : "確認解凍帳號"}
+        confirmLabel={target?.frozen ? "✅ 確認凍結帳號" : "✅ 確認解凍帳號"}
         confirmVariant={target?.frozen ? "dangerSolid" : "primary"}
         loading={setFrozenM.isPending}
         onConfirm={confirmToggle}

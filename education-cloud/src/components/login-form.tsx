@@ -149,11 +149,11 @@ export function LoginForm() {
       )}
       {error && <p role="alert" className="text-sm text-red-600">{friendlyError(error)}</p>}
       <Button type="submit" variant="primary" loading={loading} className="w-full">
-        {loading ? "登入中…" : "登入"}
+        {loading ? "⏳ 登入中…" : "🔐 登入"}
       </Button>
       <p className="text-sm text-center">
         <a href="/forgot-password" className="text-blue-600 hover:underline">
-          忘記密碼？
+          🔑 忘記密碼？
         </a>
       </p>
     </form>

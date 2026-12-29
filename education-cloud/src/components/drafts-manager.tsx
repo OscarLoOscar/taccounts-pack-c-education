@@ -70,7 +70,7 @@ export function DraftsManager() {
       <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="font-semibold text-slate-900">呢部機嘅未入帳草稿</h2>
+            <h2 className="font-semibold text-slate-900">📝 呢部機嘅未入帳草稿</h2>
             <p className="text-xs text-slate-500 mt-1">
               草稿只會存喺呢個瀏覽器；撳同步時會先加密再備份到雲端，伺服器都睇唔到內容。
             </p>
@@ -88,7 +88,7 @@ export function DraftsManager() {
               onClick={doSync}
               title={keyUnlocked ? "加密後同步草稿到雲端備份" : "請重新登入以解鎖草稿備份"}
             >
-              {busy ? "同步中…" : "同步草稿到雲端（加密）"}
+              {busy ? "⏳ 同步中…" : "🔄 同步草稿到雲端（加密）"}
             </Button>
           </div>
         </div>
@@ -103,7 +103,7 @@ export function DraftsManager() {
         <div className="rounded-xl border border-dashed border-slate-300 bg-white px-5 py-8 text-center text-sm text-slate-500 space-y-3">
           <p>未有未入帳草稿。去「記一筆帳」寫一筆，可以選擇先存做草稿。</p>
           <ButtonLink href="/dashboard/entries/new" variant="primary" size="sm" icon={<Icon name="plus" size={14} />}>
-            記一筆帳
+            ➕ 記一筆收支
           </ButtonLink>
         </div>
       ) : (
@@ -134,7 +134,7 @@ export function DraftsManager() {
                         className={buttonClasses("ghost", "sm")}
                       >
                         <Icon name="pen" size={14} />
-                        編輯草稿
+                        ✏️ 編輯草稿
                       </Link>
                       <Button
                         variant="danger"
@@ -144,7 +144,7 @@ export function DraftsManager() {
                           setDeleteTarget({ id: d.id, description: d.description || "（未填做乜）" })
                         }
                       >
-                        刪除草稿
+                        🗑️ 刪除草稿
                       </Button>
                     </div>
                   </td>
@@ -159,7 +159,7 @@ export function DraftsManager() {
         open={deleteTarget !== null}
         title="刪除草稿？"
         caption="刪除後喺畫面還原唔到"
-        confirmLabel="確認刪除草稿"
+        confirmLabel="✅ 確認刪除草稿"
         onConfirm={async () => {
           if (!deleteTarget) return;
           await removeDraft(deleteTarget.id);

@@ -46,18 +46,18 @@ test.describe("OWASP / 安全防護", () => {
     await page.goto("/login?callbackUrl=https://evil.example/phish");
     await page.locator('input[type="email"]').fill("pw-owner@test.local");
     await page.locator('input[type="password"]').first().fill(PW_PASSWORD);
-    await page.getByRole("button", { name: "登入", exact: true }).click();
+    await page.getByRole("button", { name: "🔐 登入", exact: true }).click();
     await page.waitForURL("**/dashboard");
     expect(new URL(page.url()).origin).toBe("http://localhost:3001");
     await expect(
-      page.getByRole("heading", { level: 1, name: "claudecode_account Dashboard" }),
+      page.getByRole("heading", { level: 1, name: "🏫 教育中心總覽" }),
     ).toBeVisible();
   });
 
   test("權限提升防護：ADMIN 唔可以邀請 OWNER（UI 冇選項 + API 拒絕）", async ({ page }) => {
     await login(page, "pw-admin@test.local", PW_PASSWORD);
-    await sidebarLink(page, "邀請同事");
-    await expect(page.getByRole("heading", { name: "邀請同事（成員邀請）" })).toBeVisible();
+    await sidebarLink(page, "✉️ 邀請同事");
+    await expect(page.getByRole("heading", { name: "✉️ 邀請同事" })).toBeVisible();
 
     const optionTexts = await page.locator("main:visible form select option").allInnerTexts();
     expect(optionTexts.join("\n")).not.toContain("老闆");

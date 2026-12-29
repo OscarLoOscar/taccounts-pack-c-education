@@ -67,11 +67,11 @@ export function ForgotPasswordForm() {
         </div>
       )}
       <Button type="submit" variant="primary" loading={loading} className="w-full">
-        {loading ? "寄送中…" : "寄出重設連結"}
+        {loading ? "⏳ 寄送中…" : "📧 寄出重設連結"}
       </Button>
       <p className="text-sm text-center">
         <Link href="/login" className="text-blue-600 hover:underline">
-          ← 回到登入頁
+          ↩️ 返回登入頁
         </Link>
       </p>
     </form>

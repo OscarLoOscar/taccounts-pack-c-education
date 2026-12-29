@@ -23,7 +23,7 @@ export function ApprovalsManager() {
 
   async function approve(pendingId: string) {
     setError(null);
-    if (!confirm("確定批核並寫入正式分錄（Hash 鏈）？")) return;
+    if (!confirm("✅ 確定批核並寫入正式分錄（Hash 鏈）？")) return;
     try {
       await approveM.mutateAsync({ pendingId });
       q.refetch();
@@ -34,7 +34,7 @@ export function ApprovalsManager() {
 
   async function reject(pendingId: string) {
     setError(null);
-    const note = prompt("拒絕原因（可留空）") ?? "";
+    const note = prompt("❌ 拒絕原因（可留空）") ?? "";
     try {
       await rejectM.mutateAsync({ pendingId, note: note || undefined });
       q.refetch();
@@ -79,7 +79,7 @@ export function ApprovalsManager() {
                     onClick={() => approve(r.id)}
                     className="text-xs text-green-600 hover:underline disabled:opacity-40"
                   >
-                    批核
+                    ✅ 批核
                   </button>
                   <button
                     type="button"
@@ -87,7 +87,7 @@ export function ApprovalsManager() {
                     onClick={() => reject(r.id)}
                     className="text-xs text-red-500 hover:underline disabled:opacity-40"
                   >
-                    拒絕
+                    ❌ 拒絕
                   </button>
                 </td>
               </tr>

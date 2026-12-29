@@ -232,11 +232,11 @@ export function EntryForm({ draftId }: { draftId?: string }) {
         <h2 className="text-xl font-bold text-green-700">✅ 已入帳</h2>
         <p className="text-slate-600">
           帳目編號 <span className="font-mono font-bold">#{String(posted.entryNo).padStart(3, "0")}</span>{" "}
-          已正式寫入帳簿，可以喺「帳目紀錄」睇到。
+          已正式寫入帳簿，可以喺「📒 收支紀錄」睇到。
         </p>
         <div>
           <p className="text-xs text-slate-500 mb-1">
-            呢筆帳嘅防改紀錄碼（hash 鏈）— 之後可以喺「帳目防改檢查」驗證
+            呢筆帳嘅防改紀錄碼（hash 鏈）— 之後可以喺「🔐 防篡改檢查」驗證
           </p>
           <p className="font-mono text-xs bg-slate-50 border border-slate-200 rounded-lg p-3 break-all">
             {posted.hash}
@@ -251,14 +251,14 @@ export function EntryForm({ draftId }: { draftId?: string }) {
               reset({ entryDate: today, description: "", lines: [emptyLine(), emptyLine()] });
             }}
           >
-            再記一筆帳
+            ➕ 再記一筆收支
           </Button>
           <Button
             variant="primary"
             icon={<Icon name="list" size={16} />}
             onClick={() => router.push("/dashboard/entries")}
           >
-            前往帳目紀錄
+            📒 前往收支紀錄
           </Button>
         </div>
       </div>
@@ -269,7 +269,7 @@ export function EntryForm({ draftId }: { draftId?: string }) {
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
       {/* Step 1 */}
       <section className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 space-y-4">
-        <h2 className="text-sm font-semibold text-slate-900">1 幾時、做乜</h2>
+        <h2 className="text-sm font-semibold text-slate-900">📅 1 幾時、做乜</h2>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-1">
@@ -291,7 +291,7 @@ export function EntryForm({ draftId }: { draftId?: string }) {
             <input
               {...register("description")}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              placeholder="例：10 月辦公室租金／銀行收到客戶貨款"
+              placeholder="例：10 月舖租／收到學生家長學費"
             />
             {errors.description && (
               <p className="text-xs text-red-600 mt-1">{errors.description.message}</p>
@@ -302,9 +302,9 @@ export function EntryForm({ draftId }: { draftId?: string }) {
 
       {/* Step 2 */}
       <section className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 space-y-4">
-        <h2 className="text-sm font-semibold text-slate-900">2 錢去邊、錢從邊嚟</h2>
+        <h2 className="text-sm font-semibold text-slate-900">💸 2 錢去邊、錢從邊嚟</h2>
         <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-xs text-blue-800">
-          例：公司收到客戶 $1,000 → 借方（錢去邊）：銀行存款 $1,000；貸方（錢從邊嚟）：銷貨收入
+          例：中心收到家長學費 $1,000 → 借方（錢去邊）：銀行存款 $1,000；貸方（錢從邊嚟）：收入
           $1,000
         </div>
         <div className="overflow-x-auto">
@@ -381,7 +381,7 @@ export function EntryForm({ draftId }: { draftId?: string }) {
                         onClick={() => remove(i)}
                         className="text-red-600 hover:bg-red-50 hover:text-red-700"
                       >
-                        移除呢一行
+                        🗑️ 移除呢一行
                       </Button>
                     )}
                   </td>
@@ -398,13 +398,13 @@ export function EntryForm({ draftId }: { draftId?: string }) {
           icon={<Icon name="plus" size={14} />}
           onClick={() => append(emptyLine())}
         >
-          新增一行
+          ➕ 新增一行
         </Button>
       </section>
 
       {/* Step 3 */}
       <section className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 space-y-4">
-        <h2 className="text-sm font-semibold text-slate-900">3 核對後入帳</h2>
+        <h2 className="text-sm font-semibold text-slate-900">✅ 3 核對後入帳</h2>
 
         <div
           data-testid="entry-form-balance"
@@ -456,7 +456,7 @@ export function EntryForm({ draftId }: { draftId?: string }) {
             icon={<Icon name="save" size={16} />}
             onClick={handleSaveDraft}
           >
-            儲存未入帳草稿
+            💾 儲存未入帳草稿
           </Button>
           <Button
             type="submit"
@@ -464,7 +464,7 @@ export function EntryForm({ draftId }: { draftId?: string }) {
             loading={postMutation.isPending}
             icon={<Icon name="send" size={16} />}
           >
-            {postMutation.isPending ? "入帳中…" : "確認入帳（過帳）"}
+            {postMutation.isPending ? "⏳ 入帳中…" : "✅ 確認入帳（過帳）"}
           </Button>
         </div>
       </section>

@@ -41,7 +41,7 @@ export function InvitesManager() {
   return (
     <div className="space-y-6">
       <form onSubmit={create} className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
-        <h2 className="font-semibold">建立同事邀請</h2>
+        <h2 className="font-semibold">✉️ 建立同事邀請</h2>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div className="sm:col-span-2">
             <label className="block text-sm font-medium text-slate-700 mb-1">電郵</label>
@@ -76,7 +76,7 @@ export function InvitesManager() {
           loading={createM.isPending}
           icon={<Icon name="mail" size={16} />}
         >
-          建立邀請連結（7 日內有效）
+          📨 建立邀請連結（7 日內有效）
         </Button>
         {createdLink && (
           <div className="rounded-lg bg-amber-50 border border-amber-200 p-4 space-y-2" role="status">
@@ -91,7 +91,7 @@ export function InvitesManager() {
       </form>
 
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-        <h2 className="font-semibold px-6 pt-5">已發出嘅邀請</h2>
+        <h2 className="font-semibold px-6 pt-5">📨 已發出嘅邀請</h2>
         <table className="w-full text-sm mt-3">
           <thead>
             <tr className="text-left text-slate-500 bg-slate-50 border-b border-slate-200">

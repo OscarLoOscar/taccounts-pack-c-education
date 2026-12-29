@@ -112,7 +112,7 @@ export function EntriesList({ isAdmin }: { isAdmin: boolean }) {
                     <p>仲未有帳目紀錄。</p>
                     <div className="mt-3">
                       <ButtonLink href="/dashboard/entries/new" variant="primary" size="sm" icon={<Icon name="plus" size={14} />}>
-                        記一筆帳
+                        ➕ 記一筆收支
                       </ButtonLink>
                     </div>
                   </td>
@@ -152,7 +152,7 @@ export function EntriesList({ isAdmin }: { isAdmin: boolean }) {
                               icon={<Icon name={expanded === e.id ? "chevronDown" : "eye"} size={14} />}
                               onClick={() => setExpanded(expanded === e.id ? null : e.id)}
                             >
-                              {expanded === e.id ? "收起明細" : "睇明細"}
+                              {expanded === e.id ? "🔼 收起明細" : "👀 睇明細"}
                             </Button>
                             {isAdmin && e.status !== "VOID" && (
                               <Button
@@ -170,7 +170,7 @@ export function EntriesList({ isAdmin }: { isAdmin: boolean }) {
                                   })
                                 }
                               >
-                                作廢呢筆帳
+                                🗑️ 作廢呢筆帳
                               </Button>
                             )}
                           </div>
@@ -225,7 +225,7 @@ export function EntriesList({ isAdmin }: { isAdmin: boolean }) {
           icon={<Icon name="chevronLeft" size={14} />}
           onClick={() => setPage((p) => p - 1)}
         >
-          上一頁
+          ⬅️ 上一頁
         </Button>
         <span className="text-slate-500">
           第 {page} / {pages} 頁
@@ -236,7 +236,7 @@ export function EntriesList({ isAdmin }: { isAdmin: boolean }) {
           disabled={page >= pages}
           onClick={() => setPage((p) => p + 1)}
         >
-          下一頁
+          ➡️ 下一頁
           <Icon name="chevronRight" size={14} />
         </Button>
       </div>
@@ -245,7 +245,7 @@ export function EntriesList({ isAdmin }: { isAdmin: boolean }) {
         open={voidTarget !== null}
         title={`作廢呢筆帳 #${String(voidTarget?.entryNo ?? 0).padStart(3, "0")}？`}
         caption="作廢後唔可以喺畫面還原"
-        confirmLabel="確認作廢呢筆帳"
+        confirmLabel="✅ 確認作廢呢筆帳"
         loading={voidMutation.isPending}
         onConfirm={confirmVoid}
         onCancel={() => {

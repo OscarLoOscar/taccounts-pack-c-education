@@ -27,7 +27,7 @@ export function CompanySelector() {
   if (companies.length === 0) {
     return (
       <p className="text-slate-600 text-sm">
-        你仲未加入任何公司，請聯絡管理員邀請你。
+        你仲未加入任何教育中心，請聯絡管理員邀請你。
       </p>
     );
   }
@@ -48,7 +48,7 @@ export function CompanySelector() {
               </span>
             </span>
             <span className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm font-medium text-blue-600">
-              進入公司
+              🏫 進入中心
               <Icon name="chevronRight" size={16} />
             </span>
           </button>

@@ -62,11 +62,11 @@ export function ResetPasswordForm({ token, email }: { token: string; email: stri
       />
       {error && <p className="text-sm text-red-600">{error}</p>}
       <Button type="submit" variant="primary" loading={loading} className="w-full">
-        {loading ? "更新中…" : "更新密碼"}
+        {loading ? "⏳ 更新中…" : "🔑 更新密碼"}
       </Button>
       <p className="text-sm text-center">
         <Link href="/login" className="text-blue-600 hover:underline">
-          ← 回到登入頁
+          ↩️ 返回登入頁
         </Link>
       </p>
     </form>

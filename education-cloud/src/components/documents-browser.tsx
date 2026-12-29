@@ -66,7 +66,7 @@ export function DocumentsBrowser() {
   }
 
   function createFolder() {
-    const name = window.prompt("新資料夾名稱：");
+    const name = window.prompt("📁 新資料夾名稱：");
     if (!name || !name.trim()) return;
     run("新增資料夾", () =>
       api("/api/documents/dir", {
@@ -78,7 +78,7 @@ export function DocumentsBrowser() {
   }
 
   function renameFolder(oldName: string) {
-    const newName = window.prompt("新名稱：", oldName);
+    const newName = window.prompt("✏️ 新名稱：", oldName);
     if (!newName || !newName.trim() || newName.trim() === oldName) return;
     run("改名", () =>
       api("/api/documents/dir", {
@@ -90,7 +90,7 @@ export function DocumentsBrowser() {
   }
 
   function deleteFolder(name: string) {
-    if (!window.confirm(`確定刪除資料夾「${name}」及入面所有檔案？`)) return;
+    if (!window.confirm(`🗑️ 確定刪除資料夾「${name}」及入面所有檔案？`)) return;
     const target = encodePath([...path, name]);
     run("刪除資料夾", () =>
       api(`/api/documents/dir?path=${target}&recursive=true`, { method: "DELETE" }),
@@ -98,7 +98,7 @@ export function DocumentsBrowser() {
   }
 
   function deleteFile(name: string) {
-    if (!window.confirm(`確定刪除檔案「${name}」？`)) return;
+    if (!window.confirm(`🗑️ 確定刪除檔案「${name}」？`)) return;
     const target = encodePath([...path, name]);
     run("刪除檔案", () =>
       api(`/api/documents/file?path=${target}`, { method: "DELETE" }),
@@ -119,7 +119,7 @@ export function DocumentsBrowser() {
     <div className="space-y-4">
       <nav className="flex flex-wrap items-center gap-1 text-sm">
         <button onClick={() => setPath([])} className="text-blue-600 hover:underline">
-          根目錄
+          📁 根目錄
         </button>
         {path.map((seg, i) => (
           <span key={i} className="flex items-center gap-1">
@@ -128,7 +128,7 @@ export function DocumentsBrowser() {
               onClick={() => setPath(path.slice(0, i + 1))}
               className="text-blue-600 hover:underline"
             >
-              {seg}
+              📂 {seg}
             </button>
           </span>
         ))}
@@ -140,14 +140,14 @@ export function DocumentsBrowser() {
           disabled={busy !== null}
           className="rounded-lg bg-blue-600 text-white px-4 py-2 text-sm hover:bg-blue-700 disabled:opacity-50"
         >
-          ＋ 新增資料夾
+          ➕ 新增資料夾
         </button>
         <button
           onClick={() => fileRef.current?.click()}
           disabled={busy !== null}
           className="rounded-lg border border-slate-300 px-4 py-2 text-sm hover:bg-slate-50 disabled:opacity-50"
         >
-          ⬆ 上傳檔案
+          📤 上傳檔案
         </button>
         <input
           ref={fileRef}
@@ -214,6 +214,7 @@ export function DocumentsBrowser() {
               <button
                 onClick={() => deleteFile(f.name)}
                 disabled={busy !== null}
+                aria-label="🗑️ 刪除檔案"
                 className="text-slate-400 hover:text-red-600 text-sm"
               >
                 🗑️

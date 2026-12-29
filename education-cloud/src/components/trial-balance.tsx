@@ -78,7 +78,7 @@ export function TrialBalance() {
                     <p>呢個月未有帳目紀錄。</p>
                     <div className="mt-3">
                       <ButtonLink href="/dashboard/entries/new" variant="primary" size="sm" icon={<Icon name="plus" size={14} />}>
-                        記一筆帳
+                        ➕ 記一筆收支
                       </ButtonLink>
                     </div>
                   </td>
@@ -155,7 +155,7 @@ export function TrialBalance() {
       {/* 科目彙總（截至本期累計餘額） */}
       <details className="bg-white rounded-xl border border-slate-200">
         <summary className="px-6 py-3 text-sm font-semibold cursor-pointer select-none">
-          每個科目嘅累計總數（截至呢個月）
+          📊 每個科目嘅累計總數（截至呢個月）
         </summary>
         <div className="px-6 pb-4">
           {summary.isLoading ? (

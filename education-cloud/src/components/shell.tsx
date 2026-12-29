@@ -22,33 +22,33 @@ type NavItem = {
 
 const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
-    title: "每日記帳",
+    title: "🏫 教育中心日常帳目",
     items: [
-      { href: "/dashboard", label: "公司概覽", icon: "dashboard", exact: true },
-      { href: "/dashboard/entries/new", label: "記一筆帳", icon: "plus" },
-      { href: "/dashboard/entries", label: "帳目紀錄", icon: "list", excludePrefix: "/dashboard/entries/new" },
-      { href: "/dashboard/drafts", label: "未入帳草稿（只存呢部機）", icon: "pen" },
+      { href: "/dashboard", label: "🏫 教育中心總覽", icon: "dashboard", exact: true },
+      { href: "/dashboard/entries/new", label: "✏️ 記一筆收支", icon: "plus" },
+      { href: "/dashboard/entries", label: "📒 收支紀錄", icon: "list", excludePrefix: "/dashboard/entries/new" },
+      { href: "/dashboard/drafts", label: "📝 未入帳草稿", icon: "pen" },
     ],
   },
   {
-    title: "睇報告同核對",
+    title: "📊 財務報表同核對",
     items: [
-      { href: "/dashboard/ledger", label: "帳目總數對唔對", icon: "table" },
-      { href: "/dashboard/reports", label: "報告", icon: "chart" },
-      { href: "/dashboard/taccount", label: "T Account", icon: "table" },
-      { href: "/dashboard/documents", label: "單據", icon: "folder" },
-      { href: "/dashboard/verify", label: "帳目防改檢查", icon: "shield" },
+      { href: "/dashboard/ledger", label: "🧮 帳目核對", icon: "table" },
+      { href: "/dashboard/reports", label: "📊 財務報表", icon: "chart" },
+      { href: "/dashboard/taccount", label: "📑 T 字帳", icon: "table" },
+      { href: "/dashboard/documents", label: "📁 單據夾", icon: "folder" },
+      { href: "/dashboard/verify", label: "🔐 防篡改檢查", icon: "shield" },
     ],
   },
   {
-    title: "公司設定",
+    title: "⚙️ 中心設定",
     items: [
-      { href: "/dashboard/approvals", label: "待批核", icon: "check", require: "admin" },
-      { href: "/dashboard/admin/users", label: "同事帳號", icon: "users", require: "admin" },
-      { href: "/dashboard/admin/invites", label: "邀請同事", icon: "mail", require: "invite" },
-      { href: "/dashboard/admin/audit", label: "操作紀錄", icon: "clipboard", require: "admin" },
-      { href: "/dashboard/settings/billing", label: "付款與訂閱", icon: "card" },
-      { href: "/dashboard/settings/mfa", label: "登入雙重認證", icon: "key" },
+      { href: "/dashboard/approvals", label: "✅ 待批核", icon: "check", require: "admin" },
+      { href: "/dashboard/admin/users", label: "👥 同事帳號", icon: "users", require: "admin" },
+      { href: "/dashboard/admin/invites", label: "✉️ 邀請同事", icon: "mail", require: "invite" },
+      { href: "/dashboard/admin/audit", label: "📋 操作紀錄", icon: "clipboard", require: "admin" },
+      { href: "/dashboard/settings/billing", label: "💳 付款與訂閱", icon: "card" },
+      { href: "/dashboard/settings/mfa", label: "🔑 雙重認證", icon: "key" },
     ],
   },
 ];
@@ -132,24 +132,24 @@ export function Shell({
   const sidebar = (
     <div className="flex h-full flex-col gap-4">
       <div className="flex items-center gap-2.5 px-1">
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-sm font-bold text-white">
-          T
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-base font-bold text-white">
+          🎓
         </span>
         <div className="min-w-0">
-          <div className="font-semibold leading-tight text-slate-900">TAccount_J</div>
-          <div className="truncate text-[11px] text-slate-500">claudecode_account Dashboard</div>
+          <div className="font-semibold leading-tight text-slate-900">教育中心會計系統</div>
+          <div className="truncate text-[11px] text-slate-500">教育中心・補習社記帳</div>
         </div>
       </div>
 
       {activeCompanyId && (
         <label className="block">
-          <span className="sr-only">切換公司</span>
+          <span className="sr-only">切換教育中心</span>
           <div className="relative">
             <select
               value={activeCompanyId}
               disabled={switching}
               onChange={(e) => switchCompany(e.target.value)}
-              aria-label="切換公司"
+              aria-label="切換教育中心"
               className="w-full appearance-none rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 pr-8 text-xs text-slate-800 disabled:opacity-60"
             >
               {companies.map((c) => (
@@ -240,7 +240,7 @@ export function Shell({
             icon={<Icon name="logout" size={16} />}
             className="w-full justify-start"
           >
-            登出帳號
+            🚪 登出帳號
           </Button>
         </form>
       </div>
@@ -267,10 +267,10 @@ export function Shell({
           <span className="sr-only">選單</span>
         </Button>
         <div className="flex min-w-0 items-center gap-2">
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-xs font-bold text-white">
-            T
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-sm font-bold text-white">
+            🎓
           </span>
-          <span className="truncate font-semibold text-slate-900">TAccount_J</span>
+          <span className="truncate font-semibold text-slate-900">教育中心會計系統</span>
         </div>
         <span className="w-10" aria-hidden="true" />
       </header>
@@ -311,7 +311,7 @@ export function Shell({
                 href="/dashboard/settings/billing"
                 className="shrink-0 rounded-lg bg-white px-3 py-1 font-medium text-red-700 hover:bg-red-50"
               >
-                前往付款
+                💳 前往付款
               </Link>
             </div>
           </div>
@@ -327,16 +327,16 @@ export function Shell({
         className="fixed inset-x-0 bottom-0 z-30 flex items-stretch justify-around border-t border-slate-200 bg-white px-2 py-1 lg:hidden"
       >
         {[
-          { href: "/dashboard", label: "主頁", icon: "dashboard" as IconName, active: pathname === "/dashboard" },
+          { href: "/dashboard", label: "🏠 主頁", icon: "dashboard" as IconName, active: pathname === "/dashboard" },
           {
             href: "/dashboard/entries",
-            label: "帳目",
+            label: "📒 收支",
             icon: "list" as IconName,
             active: pathname.startsWith("/dashboard/entries") || pathname.startsWith("/dashboard/drafts"),
           },
           {
             href: "/dashboard/reports",
-            label: "報告",
+            label: "📊 報表",
             icon: "chart" as IconName,
             active:
               pathname.startsWith("/dashboard/reports") ||
@@ -363,7 +363,7 @@ export function Shell({
           className="flex min-h-12 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[11px] text-slate-500"
         >
           <Icon name="users" size={18} className="text-slate-400" />
-          設定
+          ⚙️ 設定
         </button>
       </nav>
     </div>

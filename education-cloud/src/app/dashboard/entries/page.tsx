@@ -3,7 +3,7 @@ import { auth } from "@/auth";
 import { EntriesList } from "@/components/entries-list";
 import { getActiveMembership } from "@/server/authz";
 
-export const metadata = { title: "帳目紀錄 — TAccounts" };
+export const metadata = { title: "📒 收支紀錄 — 教育中心會計系統" };
 export const instant = false;
 
 export default async function EntriesPage() {
@@ -13,7 +13,7 @@ export default async function EntriesPage() {
   const isAdmin = membership?.role === "ADMIN" || membership?.role === "OWNER";
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-bold text-slate-900">帳目紀錄</h1>
+      <h1 className="text-xl font-bold text-slate-900">📒 收支紀錄</h1>
       <EntriesList isAdmin={isAdmin} />
     </div>
   );

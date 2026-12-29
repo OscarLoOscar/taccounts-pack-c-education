@@ -15,10 +15,10 @@ export async function login(page: Page, email: string, password: string) {
   await expect(emailInput).toBeVisible();
   await emailInput.fill(email);
   await page.locator('input[type="password"]').first().fill(password);
-  await page.getByRole("button", { name: "登入", exact: true }).click();
+  await page.getByRole("button", { name: "🔐 登入", exact: true }).click();
   await page.waitForURL("**/dashboard", { timeout: 30_000 });
   await expect(
-    page.getByRole("heading", { level: 1, name: "claudecode_account Dashboard" }),
+    page.getByRole("heading", { level: 1, name: "🏫 教育中心總覽" }),
   ).toBeVisible();
   await settleMain(page);
 }

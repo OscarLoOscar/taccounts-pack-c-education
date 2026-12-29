@@ -46,7 +46,7 @@ export function BillingManager() {
   return (
     <div className="bg-white rounded-xl border border-slate-200 p-6 space-y-4 max-w-xl">
       <div className="flex items-center justify-between">
-        <span className="text-sm text-slate-600">公司</span>
+        <span className="text-sm text-slate-600">教育中心</span>
         <span className="text-sm font-medium">{q.data.companyName}</span>
       </div>
       <div className="flex items-center justify-between">
@@ -81,10 +81,10 @@ export function BillingManager() {
             onClick={() => openSession("checkout")}
           >
             {busy === "checkout"
-              ? "處理中…"
+              ? "⏳ 處理中…"
               : q.data.subscriptionStatus === "ACTIVE"
-                ? "更新付款方式"
-                : "開始訂閱"}
+                ? "💳 更新付款方式"
+                : "💳 開始訂閱"}
           </Button>
           {q.data.subscriptionStatus === "ACTIVE" && (
             <Button
@@ -94,7 +94,7 @@ export function BillingManager() {
               title={!q.data.priceConfigured ? "系統未設定付款計劃，暫時未能付款" : undefined}
               onClick={() => openSession("portal")}
             >
-              {busy === "portal" ? "處理中…" : "管理付款同帳單"}
+              {busy === "portal" ? "⏳ 處理中…" : "🧾 管理付款同帳單"}
             </Button>
           )}
         </div>

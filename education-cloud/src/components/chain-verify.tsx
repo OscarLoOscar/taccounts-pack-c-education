@@ -3,7 +3,6 @@
 import { trpc } from "@/lib/trpc/client";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
-import { InfoTip } from "@/components/ui/info-tip";
 import { friendlyError } from "@/lib/display";
 import { markOnboardingStep } from "@/lib/onboarding";
 
@@ -27,20 +26,13 @@ export function ChainVerify() {
   return (
     <div className="space-y-4">
       <div className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
-        <p className="inline-flex items-start gap-1.5 text-sm text-slate-600">
-          <span>
-            系統會逐筆重新計算防改紀錄碼（hash 鏈），再同資料庫存檔比對。
-            如果有人在後台直接改過帳目，呢度會即刻顯示邊一筆有問題。
-          </span>
-          <InfoTip text="帳目防改檢查：逐筆重算防改紀錄碼，確認帳目冇被人改過。" />
-        </p>
         <Button
           variant="primary"
           loading={verifyQ.isFetching}
           icon={<Icon name="shield" size={16} />}
           onClick={run}
         >
-          {verifyQ.isFetching ? "檢查中…" : "重新檢查全部分錄"}
+          {verifyQ.isFetching ? "⏳ 檢查中…" : "🔍 重新檢查全部分錄"}
         </Button>
 
         {verifyQ.error && (

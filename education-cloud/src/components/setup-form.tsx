@@ -64,12 +64,12 @@ export function SetupForm({ requiresToken }: { requiresToken: boolean }) {
   return (
     <form onSubmit={onSubmit} className="space-y-4">
       <div className="rounded-lg bg-blue-50 border border-blue-200 px-4 py-3 text-sm text-blue-800">
-        首次安裝：建立系統第一位老闆（OWNER）同第一間公司。
+        首次安裝：建立系統第一位老闆（OWNER）同第一間教育中心。
         完成後呢頁會永久關閉。
       </div>
 
       <div>
-        <h2 className="text-sm font-semibold text-slate-700 mb-2">老闆帳號（管理員）</h2>
+        <h2 className="text-sm font-semibold text-slate-700 mb-2">👑 老闆帳號（管理員）</h2>
         <div className="space-y-3">
           <input className={input} placeholder="姓名" required maxLength={50}
             value={form.name} onChange={(e) => set("name", e.target.value)} />
@@ -83,18 +83,18 @@ export function SetupForm({ requiresToken }: { requiresToken: boolean }) {
       </div>
 
       <div>
-        <h2 className="text-sm font-semibold text-slate-700 mb-2">公司</h2>
+        <h2 className="text-sm font-semibold text-slate-700 mb-2">🏫 教育中心</h2>
         <div className="space-y-3">
-          <input className={input} placeholder="公司名稱（例：示範科技有限公司）" required maxLength={100}
+          <input className={input} placeholder="中心名稱（例：XX 教育中心）" required maxLength={100}
             value={form.companyName} onChange={(e) => set("companyName", e.target.value)} />
-          <input className={input} placeholder="公司代碼（2-10 位英數字，例：DEMO）" required
+          <input className={input} placeholder="中心代碼（2-10 位英數字，例：DEMO）" required
             value={form.companyCode} onChange={(e) => set("companyCode", e.target.value)} />
         </div>
       </div>
 
       {requiresToken && (
         <div>
-          <h2 className="text-sm font-semibold text-slate-700 mb-2">安裝金鑰</h2>
+          <h2 className="text-sm font-semibold text-slate-700 mb-2">🔐 安裝金鑰</h2>
           <input className={input} type="password" placeholder="SETUP_TOKEN（由部署者提供）" required
             value={form.setupToken} onChange={(e) => set("setupToken", e.target.value)} />
         </div>
@@ -102,7 +102,7 @@ export function SetupForm({ requiresToken }: { requiresToken: boolean }) {
 
       {error && <p className="text-sm text-red-600">{error}</p>}
       <Button type="submit" variant="primary" size="lg" loading={loading} className="w-full">
-        {loading ? "安裝中…" : "完成安裝"}
+        {loading ? "⏳ 安裝中…" : "✅ 完成安裝"}
       </Button>
     </form>
   );

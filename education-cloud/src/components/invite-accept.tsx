@@ -28,7 +28,7 @@ export function InviteAccept({ token, check }: { token: string; check: Check }) 
       <div className="space-y-4">
         <p className="text-red-600 text-sm">{REASON_TEXT[check.reason] ?? "邀請無效"}</p>
         <Link href="/login" className="text-sm text-blue-600 hover:underline">
-          回到登入頁
+          ↩️ 返回登入頁
         </Link>
       </div>
     );
@@ -87,7 +87,7 @@ export function InviteAccept({ token, check }: { token: string; check: Check }) 
             href={`/login?callbackUrl=${encodeURIComponent(`/invite/${token}`)}`}
             className="block w-full text-center rounded-lg bg-blue-600 text-white py-2 text-sm font-medium hover:bg-blue-700"
           >
-            前往登入
+            🔐 前往登入
           </Link>
         </>
       ) : (
@@ -120,7 +120,7 @@ export function InviteAccept({ token, check }: { token: string; check: Check }) 
           </div>
           {error && <p className="text-sm text-red-600">{error}</p>}
           <Button type="submit" variant="primary" loading={loading} className="w-full">
-            {loading ? "處理中…" : "建立帳號並加入"}
+            {loading ? "⏳ 處理中…" : "✅ 建立帳號並加入"}
           </Button>
         </form>
       )}

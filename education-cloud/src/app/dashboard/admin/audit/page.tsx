@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { AuditList } from "@/components/audit-list";
 import { getActiveMembership } from "@/server/authz";
 
-export const metadata = { title: "操作紀錄 — TAccounts" };
+export const metadata = { title: "📋 操作紀錄 — 教育中心會計系統" };
 export const instant = false;
 
 export default async function AuditPage() {
@@ -16,7 +16,7 @@ export default async function AuditPage() {
   }
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-bold text-slate-900">操作紀錄（審計日誌）</h1>
+      <h1 className="text-xl font-bold text-slate-900">📋 操作紀錄</h1>
       <AuditList />
     </div>
   );

@@ -46,7 +46,7 @@ export function Reports() {
         <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-500 space-y-3">
           <p>呢個月未有帳目紀錄，記返一筆先有數睇。</p>
           <ButtonLink href="/dashboard/entries/new" variant="primary" size="sm" icon={<Icon name="plus" size={14} />}>
-            記一筆帳
+            ➕ 記一筆收支
           </ButtonLink>
         </div>
       ) : (
@@ -55,7 +55,7 @@ export function Reports() {
             {/* 資產負債表 */}
             <section className="bg-white rounded-xl border border-slate-200 p-6">
               <h2 className="font-semibold mb-4">
-                公司資產同欠款（資產負債表）
+                🏢 公司資產同欠款（資產負債表）
                 <span className="ml-2 text-xs font-normal text-slate-500">
                   截至 {bs.data?.period ?? range.endPeriod}
                 </span>
@@ -149,7 +149,7 @@ export function Reports() {
             {/* 損益表 */}
             <section className="bg-white rounded-xl border border-slate-200 p-6">
               <h2 className="font-semibold mb-4">
-                公司賺定蝕（損益表）
+                📈 公司賺定蝕（損益表）
                 <span className="ml-2 text-xs font-normal text-slate-500">
                   {range.startPeriod} 至 {range.endPeriod}
                 </span>

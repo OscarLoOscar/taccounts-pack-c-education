@@ -53,7 +53,7 @@ export function CashFlow({
   return (
     <section className="bg-white rounded-xl border border-slate-200 p-6">
       <h2 className="font-semibold mb-4">
-        現金出入（現金流量表）
+        💵 現金出入（現金流量表）
         <span className="ml-2 text-xs font-normal text-slate-500">
           {q.data?.startPeriod ?? startPeriod} 至 {q.data?.endPeriod ?? endPeriod}
         </span>
@@ -110,10 +110,6 @@ export function CashFlow({
             {q.data.reconciled
               ? `✓ 現金數對得上：現金出入合計 ${fmt(q.data.totalFlows)} ＝ 期末 − 期初 ${fmt(q.data.netChange)}`
               : `✗ 現金數對唔上：現金出入合計 ${fmt(q.data.totalFlows)} ≠ 期末 − 期初 ${fmt(q.data.netChange)}，請去做「帳目防改檢查」`}
-          </p>
-
-          <p className="text-xs text-slate-400">
-            呢頁逐筆睇呢個月有現金出入嘅帳目；現金同銀行之間轉帳唔會當成收入或支出。
           </p>
         </div>
       ) : null}
