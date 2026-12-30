@@ -19,7 +19,7 @@ Re-run this skill if the diff touches any of:
 - `education-cloud/prisma/schema.prisma` — `TuitionReceipt`, `TuitionInvoice`, `TradeDocument`, `JournalEntry`
 - `education-cloud/prisma/migrations/20261230140000_tuition_receipt_source_unique/`
 
-Covered functions, last confirmed against the confirm-lock fix on this branch:
+Covered functions, last confirmed against product commit `3a0874cb29365e42cb2b1b16c2bf43dac95af255`:
 
 | Model action | Code |
 |---|---|
