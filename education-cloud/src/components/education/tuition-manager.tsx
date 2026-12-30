@@ -69,6 +69,7 @@ export function TuitionManager() {
   const createReceiptM = trpc.education.receipt.create.useMutation();
   const confirmReceiptM = trpc.education.receipt.confirm.useMutation();
   const payLinkM = trpc.education.payment.createLink.useMutation();
+  const remindOverdueM = trpc.education.tuition.remindOverdue.useMutation();
 
   // ---- generate form ----
   const [enrollmentId, setEnrollmentId] = useState("");
@@ -86,6 +87,9 @@ export function TuitionManager() {
   const [payLinkBusy, setPayLinkBusy] = useState<string | null>(null);
   const [payLink, setPayLink] = useState<PayLinkState | null>(null);
   const [payLinkError, setPayLinkError] = useState<string | null>(null);
+  const [overdueBusy, setOverdueBusy] = useState(false);
+  const [overdueNotice, setOverdueNotice] = useState<string | null>(null);
+  const [overdueError, setOverdueError] = useState<string | null>(null);
 
   // ---- quick receive (receipt → confirm) ----
   const quickPanelRef = useRef<HTMLDivElement | null>(null);
@@ -115,6 +119,25 @@ export function TuitionManager() {
       quickPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
     }
   }, [quickInvoice]);
+
+  async function onRemindOverdue() {
+    setOverdueBusy(true);
+    setOverdueError(null);
+    setOverdueNotice(null);
+    try {
+      const res = await remindOverdueM.mutateAsync({});
+      const s = res.summary;
+      setOverdueNotice(
+        `📧 已發送逾期催繳通知（截至 ${s.asOf}）：檢查 ${s.checked} 張學費單、新建立 ${s.queued} 則、已發送 ${s.sent} 則、失敗 ${s.failed} 則、略過 ${s.skipped} 則（7 日內已通知 ${s.deduped} 則／缺電郵 ${s.noEmail} 則）`,
+      );
+      await invoicesQ.refetch();
+      await utils.education.notifications.invalidate();
+    } catch (err) {
+      setOverdueError(friendlyError(err));
+    } finally {
+      setOverdueBusy(false);
+    }
+  }
 
   async function onGenerate(e: FormEvent) {
     e.preventDefault();
@@ -397,15 +420,33 @@ export function TuitionManager() {
       <div className={`${cardClass} overflow-hidden p-0`}>
         <div className="flex flex-wrap items-end justify-between gap-3 px-4 pt-4">
           <h2 className="font-semibold text-slate-900">💰 學費單（{invoices.length}）</h2>
-          <Field label="🔎 按期別篩選" className="w-44">
-            <input
-              className={inputClass}
-              type="month"
-              value={filterPeriod}
-              onChange={(e) => setFilterPeriod(e.target.value)}
-            />
-          </Field>
+          <div className="flex flex-wrap items-end gap-2">
+            <Field label="🔎 按期別篩選" className="w-44">
+              <input
+                className={inputClass}
+                type="month"
+                value={filterPeriod}
+                onChange={(e) => setFilterPeriod(e.target.value)}
+              />
+            </Field>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={overdueBusy}
+              onClick={onRemindOverdue}
+              icon={<Icon name="send" size={14} />}
+              data-testid="tuition-remind-overdue-btn"
+            >
+              📧 發送逾期催繳通知（學生＋家長）
+            </Button>
+          </div>
         </div>
+        {(overdueNotice || overdueError) && (
+          <div className="space-y-2 px-4 pt-3">
+            <SuccessNote message={overdueNotice} />
+            <ErrorNote message={overdueError} />
+          </div>
+        )}
 
         {quickInvoice && (
           <div

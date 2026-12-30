@@ -654,7 +654,7 @@ export function CoursesManager() {
   const [courseSuccess, setCourseSuccess] = useState<string | null>(null);
   const [classError, setClassError] = useState<string | null>(null);
   const [classSuccess, setClassSuccess] = useState<string | null>(null);
-  const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
 
   const [editingCourseId, setEditingCourseId] = useState<string | null>(null);
@@ -762,16 +762,18 @@ export function CoursesManager() {
     setKSchedules((rows) => rows.filter((_, i) => i !== index));
   }
 
-  async function downloadTimetable() {
+  async function downloadTimetable(classId?: string) {
     setPdfError(null);
-    setPdfBusy(true);
+    setPdfBusy(classId ?? "all");
     try {
-      const res = await utils.client.education.timetable.pdf.query({});
+      const res = await utils.client.education.timetable.pdf.query(
+        classId ? { classId } : {},
+      );
       downloadBase64Pdf(res.filename, res.pdfBase64);
     } catch (err) {
       setPdfError(friendlyError(err));
     } finally {
-      setPdfBusy(false);
+      setPdfBusy(null);
     }
   }
 
@@ -853,9 +855,11 @@ export function CoursesManager() {
             <Button
               variant="secondary"
               size="sm"
-              loading={pdfBusy}
-              onClick={downloadTimetable}
+              loading={pdfBusy === "all"}
+              disabled={pdfBusy !== null && pdfBusy !== "all"}
+              onClick={() => downloadTimetable()}
               icon={<Icon name="calendar" size={14} />}
+              data-testid="courses-download-timetable-pdf"
             >
               📅 下載班別時間表 PDF
             </Button>
@@ -1131,6 +1135,17 @@ export function CoursesManager() {
                               icon={<Icon name="calendar" size={14} />}
                             >
                               🗓️ 每週時間
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              loading={pdfBusy === k.id}
+                              disabled={pdfBusy !== null && pdfBusy === "all"}
+                              onClick={() => downloadTimetable(k.id)}
+                              icon={<Icon name="download" size={14} />}
+                              data-testid={`class-download-pdf-${k.code}`}
+                            >
+                              📅 班別月曆 PDF
                             </Button>
                           </div>
                         </td>

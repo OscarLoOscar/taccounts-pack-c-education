@@ -7,6 +7,57 @@ import nodemailer from "nodemailer";
 
 export type SendResult = { sent: boolean; devLink?: string };
 
+export type GenericSendResult = { sent: boolean; dev: boolean; messageId?: string };
+
+/** 建立 SMTP transporter（未設定 SMTP_HOST 回傳 null） */
+function buildTransport() {
+  const host = process.env.SMTP_HOST;
+  if (!host) return null;
+  return {
+    host,
+    transporter: nodemailer.createTransport({
+      host,
+      port: Number(process.env.SMTP_PORT ?? 587),
+      secure: process.env.SMTP_PORT === "465",
+      auth: process.env.SMTP_USER
+        ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
+        : undefined,
+    }),
+  };
+}
+
+/**
+ * 通用電郵寄送（通知用）：
+ *  - 有 SMTP_HOST → 真實寄出，回傳 { sent: true, dev: false }
+ *  - 未設定 + 開發模式 → console.log 模擬寄出，回傳 { sent: false, dev: true }
+ *  - 未設定 + 正式環境 → throw（同 sendPasswordResetEmail 一致）
+ */
+export async function sendEmail(input: {
+  to: string;
+  subject: string;
+  text: string;
+  html?: string;
+}): Promise<GenericSendResult> {
+  const transport = buildTransport();
+  if (!transport) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("正式環境未設定 SMTP_HOST，無法寄出電郵通知");
+    }
+    console.log(
+      `\n[mailer-dev] 通知電郵（${input.to}）主旨：${input.subject}\n${input.text}\n`,
+    );
+    return { sent: false, dev: true };
+  }
+  const info = await transport.transporter.sendMail({
+    from: process.env.MAIL_FROM ?? `"TAccounts" <no-reply@${transport.host}>`,
+    to: input.to,
+    subject: input.subject,
+    text: input.text,
+    ...(input.html ? { html: input.html } : {}),
+  });
+  return { sent: true, dev: false, messageId: info.messageId };
+}
+
 /**
  * 站台網址：以「目前請求的 origin」為準（部署後自動是正式域名），
  * APP_URL 僅供需要強制覆寫的情境使用。

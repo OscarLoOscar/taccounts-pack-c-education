@@ -171,6 +171,11 @@ model Company {
   parentAccessTokens ParentAccessToken[]
   tutorAccessTokens  TutorAccessToken[]
 
+  // Pack C — 通知／課程預約／會員
+  notifications      Notification[]
+  courseBookings     CourseBooking[]
+  memberships        Membership[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -696,6 +701,7 @@ model Student {
   receipts    TuitionReceipt[]
   attendance  AttendanceRecord[]
   makeups     MakeupLesson[]
+  membership  Membership?
   createdAt   DateTime           @default(now())
   updatedAt   DateTime           @updatedAt
 
@@ -787,6 +793,7 @@ model Course {
   company              Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
   classes              CourseClass[]
   enrollments          Enrollment[]
+  bookings             CourseBooking[]
   createdAt            DateTime              @default(now())
   updatedAt            DateTime              @updatedAt
 
@@ -1069,4 +1076,126 @@ model TutorAccessToken {
 
   @@index([companyId, tutorId])
   @@map("tutor_access_tokens")
+}
+
+// ============================================================
+// Pack C — 雲端通知（學費單發出／逾期催繳／收據確認…）
+//  - 重用 mailer.ts（SMTP 未設定 → 開發模式模擬寄出並寫 log）
+//  - 每筆通知保留快照（收件人名／電郵），即使日後學生／家長資料改動仍可追溯
+// ============================================================
+
+enum NotificationKind {
+  TUITION_ISSUED
+  TUITION_OVERDUE
+  RECEIPT_CONFIRMED
+  CLASS_REMINDER
+  GENERAL
+}
+
+enum NotificationRecipientType {
+  STUDENT
+  GUARDIAN
+  STAFF
+}
+
+enum NotificationStatus {
+  QUEUED
+  SENT
+  FAILED
+  SKIPPED
+}
+
+model Notification {
+  id               String                   @id @default(cuid())
+  companyId        String
+  kind             NotificationKind         @default(GENERAL)
+  recipientType    NotificationRecipientType
+  recipientName    String?
+  recipientEmail   String?
+  recipientPhone   String?
+  studentId        String?
+  guardianId       String?
+  enrollmentId     String?
+  tuitionInvoiceId String?
+  subject          String
+  body             String                   @db.Text
+  status           NotificationStatus       @default(QUEUED)
+  sentAt           DateTime?
+  error            String?
+  meta             Json?
+  createdById      String?
+  company          Company                  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+
+  @@index([companyId, status])
+  @@index([companyId, createdAt])
+  @@index([companyId, kind])
+  @@index([companyId, tuitionInvoiceId])
+  @@map("notifications")
+}
+
+// ============================================================
+// Pack C — 課程預約（職員代約 STAFF／公開網上預約 WEB）
+// ============================================================
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+  COMPLETED
+}
+
+model CourseBooking {
+  id            String        @id @default(cuid())
+  companyId     String
+  bookingNo     String
+  studentName   String
+  phone         String
+  email         String?
+  courseId      String?
+  preferredDate DateTime?     @db.Date
+  preferredTime String?
+  status        BookingStatus @default(PENDING)
+  source        String        @default("STAFF")
+  notes         String?
+  company       Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  course        Course?       @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  @@unique([companyId, bookingNo])
+  @@index([companyId, status])
+  @@index([companyId, createdAt])
+  @@map("course_bookings")
+}
+
+// ============================================================
+// Pack C — 會員（每學生最多一個會員會籍）
+// ============================================================
+
+enum MembershipTier {
+  BASIC
+  SILVER
+  GOLD
+}
+
+model Membership {
+  id        String         @id @default(cuid())
+  companyId String
+  studentId String         @unique
+  memberNo  String
+  tier      MembershipTier @default(BASIC)
+  points    Int            @default(0)
+  joinedAt  DateTime       @default(now()) @db.Date
+  expiresAt DateTime?      @db.Date
+  notes     String?
+  company   Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  student   Student        @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  @@unique([companyId, memberNo])
+  @@index([companyId])
+  @@map("memberships")
 }

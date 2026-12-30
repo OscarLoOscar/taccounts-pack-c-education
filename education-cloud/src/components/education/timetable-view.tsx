@@ -461,7 +461,8 @@ export function TimetableView() {
     setPdfError(null);
     setPdfBusy(true);
     try {
-      const res = await utils.client.education.timetable.pdf.query({});
+      const month = `${monthCursor.getFullYear()}-${String(monthCursor.getMonth() + 1).padStart(2, "0")}`;
+      const res = await utils.client.education.timetable.pdf.query({ month });
       downloadBase64Pdf(res.filename, res.pdfBase64);
     } catch (err) {
       setPdfError(friendlyError(err));
@@ -907,6 +908,7 @@ export function TimetableView() {
               loading={pdfBusy}
               onClick={downloadTimetablePdf}
               icon={<Icon name="download" size={14} />}
+              data-testid="timetable-download-month-pdf"
             >
               📄 下載時間表 PDF
             </Button>

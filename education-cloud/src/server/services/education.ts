@@ -15,8 +15,13 @@ import { createHash, randomBytes } from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
 import type { EducationDiscountType, EducationPlanType } from "@/generated/prisma/client";
 import { prisma } from "@/server/db";
-import { renderParentStatementHtml, renderTimetableHtml } from "@/server/pdf/education";
+import {
+  renderParentStatementHtml,
+  renderTimetableHtml,
+  renderTimetableMonthHtml,
+} from "@/server/pdf/education";
 import { renderHtmlToPdf } from "@/server/pdf/render";
+import { sendEmail } from "@/server/mailer";
 import {
   createTradeDocument,
   getTradeDocumentPdf,
@@ -3145,7 +3150,39 @@ export async function generateTuitionInvoice(input: GenerateTuitionInvoiceInput)
         ip: input.ip ?? null,
       },
     });
-    return { created: true, tuitionInvoice: formatTuitionInvoice(created) };
+    // 自動通知學生＋家長（電郵失敗唔會阻礙學費單產生）
+    let notifications: NotificationView[] = [];
+    try {
+      notifications = await notifyTuitionInvoiceIssued({
+        companyId: input.companyId,
+        userId: input.userId,
+        invoice: created,
+        docNo: issued.document.docNo,
+      });
+      await prisma.auditLog.create({
+        data: {
+          companyId: input.companyId,
+          userId: input.userId,
+          action: "EDUCATION_NOTIFICATION_TUITION_ISSUED",
+          entity: "Notification",
+          entityId: created.id,
+          details: {
+            invoiceId: created.id,
+            docNo: issued.document.docNo,
+            notifications: notifications.map((n) => ({
+              id: n.id,
+              recipientType: n.recipientType,
+              recipientEmail: n.recipientEmail,
+              status: n.status,
+            })),
+          },
+          ip: input.ip ?? null,
+        },
+      });
+    } catch (notifyError) {
+      console.error("[education] 學費單通知建立失敗（已忽略）", notifyError);
+    }
+    return { created: true, tuitionInvoice: formatTuitionInvoice(created), notifications };
   } catch (error) {
     mapTradeError(error);
   }
@@ -3621,11 +3658,26 @@ export async function confirmTuitionReceipt(input: {
       });
       return row;
     });
+    // 收據確認 → 通知學生＋家長（非阻塞）
+    let notifications: NotificationView[] = [];
+    try {
+      notifications = await notifyReceiptConfirmed({
+        companyId: input.companyId,
+        userId: input.userId,
+        receipt: updated,
+        receiptDocNo: issued.document.docNo,
+        invoiceDocNo: doc.docNo,
+        paidInFull,
+      });
+    } catch (notifyError) {
+      console.error("[education] 收據確認通知建立失敗（已忽略）", notifyError);
+    }
     return {
       alreadyConfirmed: false,
       receipt: formatReceipt(updated),
       journalEntryId: issued.journalEntryId,
       journalEntryNo: issued.journalEntryNo,
+      notifications,
     };
   } catch (error) {
     mapTradeError(error);
@@ -5814,4 +5866,697 @@ export async function recordTutorAttendance(input: {
       enrollmentNo: enrollment.enrollmentNo,
     },
   };
+}
+
+// ============================================================
+// 月曆時間表 PDF（月格 7 欄 × 每週一列；沿用 projectClassOccurrences 投影）
+// ============================================================
+
+export async function generateTimetableMonthPdf(input: {
+  companyId: string;
+  month?: string | null;
+  classId?: string | null;
+  title?: string | null;
+}) {
+  const month = input.month && parseMonthKey(input.month) ? input.month : currentMonthKey();
+  const range = parseMonthKey(month)!;
+  const company = await prisma.company.findUniqueOrThrow({
+    where: { id: input.companyId },
+    select: { name: true, code: true },
+  });
+  let cls: { id: string; code: string; name: string } | null = null;
+  if (input.classId) {
+    cls = await prisma.courseClass.findFirst({
+      where: { id: input.classId, companyId: input.companyId },
+      select: { id: true, code: true, name: true },
+    });
+    if (!cls) throw new EducationError("NOT_FOUND", "找不到班別");
+  }
+  const classIds = cls
+    ? [cls.id]
+    : (
+        await prisma.courseClass.findMany({
+          where: { companyId: input.companyId },
+          select: { id: true },
+        })
+      ).map((c) => c.id);
+  const occurrences = await projectClassOccurrences({
+    companyId: input.companyId,
+    classIds,
+    from: range.from,
+    to: range.to,
+  });
+  const byDate = new Map<string, Array<ProjectedOccurrence>>();
+  for (const occ of occurrences) {
+    const list = byDate.get(occ.date);
+    if (list) list.push(occ);
+    else byDate.set(occ.date, [occ]);
+  }
+  // 星期一 → 星期日
+  const leading = (range.from.getUTCDay() + 6) % 7;
+  const daysInMonth = range.to.getUTCDate();
+  const cells: Array<{
+    date: string;
+    weekday: number;
+    lessons: Array<{
+      startTime: string;
+      endTime: string;
+      classCode: string;
+      className: string;
+      courseName: string;
+      tutorName: string | null;
+      room: string | null;
+      kind: "schedule" | "exception" | "extra";
+      note: string | null;
+    }>;
+  } | null> = [];
+  for (let i = 0; i < leading; i += 1) cells.push(null);
+  let activeDays = 0;
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    const date = new Date(Date.UTC(range.from.getUTCFullYear(), range.from.getUTCMonth(), day));
+    const key = dateKeyOfUtc(date);
+    const lessons = byDate.get(key) ?? [];
+    if (lessons.length > 0) activeDays += 1;
+    cells.push({
+      date: key,
+      weekday: date.getUTCDay(),
+      lessons: lessons.map((occ) => ({
+        startTime: occ.startTime,
+        endTime: occ.endTime,
+        classCode: occ.classCode,
+        className: occ.className,
+        courseName: occ.courseName,
+        tutorName: occ.tutorName,
+        room: occ.room,
+        kind: occ.kind,
+        note: occ.note,
+      })),
+    });
+  }
+  const filterLabel = cls ? `班別：${cls.name}（${cls.code}）` : null;
+  const title =
+    input.title?.trim() ||
+    `${cls ? `${cls.name} · ` : ""}${company.name} 月曆時間表 ${month}`;
+  const html = renderTimetableMonthHtml({
+    title,
+    month,
+    company,
+    filterLabel,
+    cells,
+    totalLessons: occurrences.length,
+    activeDays,
+    generatedAt: generatedAtStamp(),
+  });
+  const buffer = await renderHtmlToPdf(html);
+  return {
+    filename: cls ? `timetable-${month}-${cls.code}.pdf` : `timetable-${month}.pdf`,
+    month,
+    totalLessons: occurrences.length,
+    activeDays,
+    buffer,
+    sha256: sha256Hex(buffer),
+    sizeBytes: buffer.length,
+  };
+}
+
+// ============================================================
+// 雲端通知（學費單發出／逾期催繳／收據確認）
+//  - SMTP 已設定 → 真實寄出；未設定 → mailer dev 模式（console.log）並標記 SENT + meta.dev
+//  - 缺電郵 → SKIPPED（保留原因）；寄送失敗 → FAILED（可重試）
+// ============================================================
+
+export const NOTIFICATION_KINDS = [
+  "TUITION_ISSUED",
+  "TUITION_OVERDUE",
+  "RECEIPT_CONFIRMED",
+  "CLASS_REMINDER",
+  "GENERAL",
+] as const;
+export type NotificationKindValue = (typeof NOTIFICATION_KINDS)[number];
+export const NOTIFICATION_STATUSES = ["QUEUED", "SENT", "FAILED", "SKIPPED"] as const;
+export type NotificationStatusValue = (typeof NOTIFICATION_STATUSES)[number];
+export type NotificationRecipientTypeValue = "STUDENT" | "GUARDIAN" | "STAFF";
+
+type NotificationRow = Prisma.NotificationGetPayload<object>;
+
+function formatNotification(row: NotificationRow) {
+  return {
+    id: row.id,
+    kind: row.kind as NotificationKindValue,
+    recipientType: row.recipientType as NotificationRecipientTypeValue,
+    recipientName: row.recipientName,
+    recipientEmail: row.recipientEmail,
+    recipientPhone: row.recipientPhone,
+    studentId: row.studentId,
+    guardianId: row.guardianId,
+    enrollmentId: row.enrollmentId,
+    tuitionInvoiceId: row.tuitionInvoiceId,
+    subject: row.subject,
+    body: row.body,
+    status: row.status as NotificationStatusValue,
+    sentAt: row.sentAt ? row.sentAt.toISOString() : null,
+    error: row.error,
+    meta: (row.meta ?? null) as Record<string, unknown> | null,
+    createdById: row.createdById,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+export type NotificationView = ReturnType<typeof formatNotification>;
+
+function notificationMetaObject(meta: unknown): Record<string, unknown> {
+  return meta && typeof meta === "object" && !Array.isArray(meta)
+    ? (meta as Record<string, unknown>)
+    : {};
+}
+
+/** 嘗試寄出（更新 status：SENT / FAILED / SKIPPED）；永不 throw */
+async function attemptSendNotification(row: NotificationRow): Promise<NotificationRow> {
+  const email = row.recipientEmail?.trim();
+  if (!email) {
+    return prisma.notification.update({
+      where: { id: row.id },
+      data: { status: "SKIPPED", error: "收件人未設定電郵地址", sentAt: null },
+    });
+  }
+  try {
+    const result = await sendEmail({ to: email, subject: row.subject, text: row.body });
+    const prevMeta = notificationMetaObject(row.meta);
+    return await prisma.notification.update({
+      where: { id: row.id },
+      data: {
+        status: "SENT",
+        sentAt: new Date(),
+        error: null,
+        meta: {
+          ...prevMeta,
+          dev: result.dev,
+          messageId: result.messageId ?? null,
+        } as Prisma.InputJsonValue,
+      },
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return prisma.notification.update({
+      where: { id: row.id },
+      data: { status: "FAILED", error: message.slice(0, 500), sentAt: null },
+    });
+  }
+}
+
+async function createAndSendNotification(input: {
+  companyId: string;
+  kind: NotificationKindValue;
+  recipientType: NotificationRecipientTypeValue;
+  recipientName?: string | null;
+  recipientEmail?: string | null;
+  recipientPhone?: string | null;
+  studentId?: string | null;
+  guardianId?: string | null;
+  enrollmentId?: string | null;
+  tuitionInvoiceId?: string | null;
+  subject: string;
+  body: string;
+  meta?: Record<string, unknown>;
+  createdById?: string | null;
+}): Promise<NotificationView> {
+  const created = await prisma.notification.create({
+    data: {
+      companyId: input.companyId,
+      kind: input.kind,
+      recipientType: input.recipientType,
+      recipientName: input.recipientName ?? null,
+      recipientEmail: input.recipientEmail?.trim() || null,
+      recipientPhone: input.recipientPhone ?? null,
+      studentId: input.studentId ?? null,
+      guardianId: input.guardianId ?? null,
+      enrollmentId: input.enrollmentId ?? null,
+      tuitionInvoiceId: input.tuitionInvoiceId ?? null,
+      subject: input.subject,
+      body: input.body,
+      status: "QUEUED",
+      meta: (input.meta ?? {}) as Prisma.InputJsonValue,
+      createdById: input.createdById ?? null,
+    },
+  });
+  const after = await attemptSendNotification(created);
+  return formatNotification(after);
+}
+
+async function resolveInvoiceGuardians(
+  companyId: string,
+  invoice: Prisma.TuitionInvoiceGetPayload<{ include: typeof TUITION_INCLUDE }>,
+) {
+  if (invoice.enrollment.guardian) return [invoice.enrollment.guardian];
+  const links = await prisma.studentGuardian.findMany({
+    where: { companyId, studentId: invoice.studentId },
+    include: { guardian: true },
+    orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+    take: 1,
+  });
+  return links.map((link) => link.guardian);
+}
+
+/** 學費單發出後 → 自動建立＋寄出通知（學生＋家長）；失敗唔會 throw */
+async function notifyTuitionInvoiceIssued(input: {
+  companyId: string;
+  userId?: string | null;
+  invoice: Prisma.TuitionInvoiceGetPayload<{ include: typeof TUITION_INCLUDE }>;
+  docNo: string | null;
+}): Promise<NotificationView[]> {
+  const inv = input.invoice;
+  const company = await prisma.company.findUnique({
+    where: { id: input.companyId },
+    select: { name: true },
+  });
+  const companyName = company?.name ?? "教育中心";
+  const totalText = inv.total.toFixed(2);
+  const dueText = formatDate(inv.dueDate) ?? "未設定";
+  const courseText = `${inv.enrollment.course.name}${
+    inv.enrollment.courseClass ? `（${inv.enrollment.courseClass.name}）` : ""
+  }`;
+  const docNo = input.docNo ?? inv.period;
+  const subject = `【${companyName}】學費單 ${docNo} 已發出（${inv.student.name} · ${inv.period}）`;
+  const bodyFor = (greeting: string) =>
+    [
+      `${greeting} 你好：`,
+      "",
+      `${companyName} 已為你發出學費單，詳情如下：`,
+      `• 學費單號：${docNo}`,
+      `• 學生：${inv.student.name}（${inv.student.studentNo}）`,
+      `• 課程：${courseText}`,
+      `• 期別：${inv.period}`,
+      `• 應繳金額：HK$ ${totalText}`,
+      `• 到期日：${dueText}`,
+      "",
+      "你可以到家長 Portal 查看及下載學費單 PDF。如有查詢，請聯絡中心職員。",
+      "",
+      `— ${companyName}`,
+    ].join("\n");
+  const meta = {
+    docNo: input.docNo ?? null,
+    period: inv.period,
+    total: totalText,
+    dueDate: formatDate(inv.dueDate),
+    invoiceId: inv.id,
+    enrollmentId: inv.enrollmentId,
+  };
+  const guardians = await resolveInvoiceGuardians(input.companyId, inv);
+  const tasks: Array<Promise<NotificationView>> = [
+    createAndSendNotification({
+      companyId: input.companyId,
+      kind: "TUITION_ISSUED",
+      recipientType: "STUDENT",
+      recipientName: inv.student.name,
+      recipientEmail: inv.student.email,
+      recipientPhone: inv.student.phone,
+      studentId: inv.studentId,
+      enrollmentId: inv.enrollmentId,
+      tuitionInvoiceId: inv.id,
+      subject,
+      body: bodyFor(inv.student.name),
+      meta,
+      createdById: input.userId ?? null,
+    }),
+    ...guardians.map((g) =>
+      createAndSendNotification({
+        companyId: input.companyId,
+        kind: "TUITION_ISSUED",
+        recipientType: "GUARDIAN",
+        recipientName: g.name,
+        recipientEmail: g.email,
+        recipientPhone: g.whatsappPhone ?? g.phone,
+        studentId: inv.studentId,
+        guardianId: g.id,
+        enrollmentId: inv.enrollmentId,
+        tuitionInvoiceId: inv.id,
+        subject,
+        body: bodyFor(g.name),
+        meta,
+        createdById: input.userId ?? null,
+      }),
+    ),
+  ];
+  const settled = await Promise.allSettled(tasks);
+  const out: NotificationView[] = [];
+  for (const item of settled) {
+    if (item.status === "fulfilled") out.push(item.value);
+    else console.error("[education] 建立通知失敗", item.reason);
+  }
+  return out;
+}
+
+/** 收據確認後 → 通知學生＋家長（非阻塞） */
+async function notifyReceiptConfirmed(input: {
+  companyId: string;
+  userId?: string | null;
+  receipt: Prisma.TuitionReceiptGetPayload<{ include: typeof RECEIPT_INCLUDE }>;
+  receiptDocNo: string | null;
+  invoiceDocNo: string | null;
+  paidInFull: boolean;
+}): Promise<NotificationView[]> {
+  const rc = input.receipt;
+  const company = await prisma.company.findUnique({
+    where: { id: input.companyId },
+    select: { name: true },
+  });
+  const companyName = company?.name ?? "教育中心";
+  const studentName = rc.student?.name ?? rc.tuitionInvoice?.student.name ?? "學生";
+  const invoiceDocNo = input.invoiceDocNo ?? rc.invoiceDocNo ?? "-";
+  const amountText = rc.amount.toFixed(2);
+  const statusText = input.paidInFull ? "已付清" : "部分收款";
+  const subject = `【${companyName}】收據已確認 ${input.receiptDocNo ?? ""}（${studentName} · HK$ ${amountText}）`.trim();
+  const bodyFor = (greeting: string) =>
+    [
+      `${greeting} 你好：`,
+      "",
+      `${companyName} 已確認收到以下學費款項：`,
+      `• 收據編號：${input.receiptDocNo ?? "-"}`,
+      `• 學費單號：${invoiceDocNo}`,
+      `• 學生：${studentName}`,
+      `• 金額：HK$ ${amountText}`,
+      `• 繳款日期：${formatDate(rc.paymentDate) ?? "-"}`,
+      `• 學費單狀態：${statusText}`,
+      "",
+      "收據 PDF 可於家長 Portal 查看及下載。",
+      "",
+      `— ${companyName}`,
+    ].join("\n");
+  const meta = {
+    receiptDocNo: input.receiptDocNo,
+    invoiceDocNo,
+    amount: amountText,
+    paidInFull: input.paidInFull,
+    invoiceId: rc.tuitionInvoiceId,
+  };
+  const guardians: Array<{ id: string; name: string; email: string | null; phone: string | null }> = [];
+  const invoice = rc.tuitionInvoice;
+  if (rc.guardian) {
+    guardians.push({
+      id: rc.guardian.id,
+      name: rc.guardian.name,
+      email: rc.guardian.email,
+      phone: rc.guardian.whatsappPhone ?? rc.guardian.phone,
+    });
+  } else if (invoice?.enrollment.guardian) {
+    const g = invoice.enrollment.guardian;
+    guardians.push({ id: g.id, name: g.name, email: g.email, phone: g.whatsappPhone ?? g.phone });
+  }
+  const student = rc.student ?? invoice?.student ?? null;
+  const tasks: Array<Promise<NotificationView>> = [];
+  if (student) {
+    tasks.push(
+      createAndSendNotification({
+        companyId: input.companyId,
+        kind: "RECEIPT_CONFIRMED",
+        recipientType: "STUDENT",
+        recipientName: student.name,
+        recipientEmail: student.email,
+        recipientPhone: student.phone,
+        studentId: student.id,
+        enrollmentId: invoice?.enrollmentId ?? null,
+        tuitionInvoiceId: rc.tuitionInvoiceId,
+        subject,
+        body: bodyFor(student.name),
+        meta,
+        createdById: input.userId ?? null,
+      }),
+    );
+  }
+  for (const g of guardians) {
+    tasks.push(
+      createAndSendNotification({
+        companyId: input.companyId,
+        kind: "RECEIPT_CONFIRMED",
+        recipientType: "GUARDIAN",
+        recipientName: g.name,
+        recipientEmail: g.email,
+        recipientPhone: g.phone,
+        studentId: student?.id ?? null,
+        guardianId: g.id,
+        enrollmentId: invoice?.enrollmentId ?? null,
+        tuitionInvoiceId: rc.tuitionInvoiceId,
+        subject,
+        body: bodyFor(g.name),
+        meta,
+        createdById: input.userId ?? null,
+      }),
+    );
+  }
+  const settled = await Promise.allSettled(tasks);
+  const out: NotificationView[] = [];
+  for (const item of settled) {
+    if (item.status === "fulfilled") out.push(item.value);
+    else console.error("[education] 建立收據通知失敗", item.reason);
+  }
+  return out;
+}
+
+// ---------- 通知 CRUD / 逾期催繳 ----------
+
+export async function listNotifications(
+  companyId: string,
+  options: { kind?: string | null; status?: string | null; limit?: number } = {},
+) {
+  const kind = options.kind && (NOTIFICATION_KINDS as readonly string[]).includes(options.kind)
+    ? (options.kind as NotificationKindValue)
+    : undefined;
+  const status =
+    options.status && (NOTIFICATION_STATUSES as readonly string[]).includes(options.status)
+      ? (options.status as NotificationStatusValue)
+      : undefined;
+  const take = Math.min(Math.max(options.limit ?? 300, 1), 500);
+  const rows = await prisma.notification.findMany({
+    where: { companyId, ...(kind ? { kind } : {}), ...(status ? { status } : {}) },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take,
+  });
+  return rows.map(formatNotification);
+}
+
+export async function sendNotificationNow(input: {
+  companyId: string;
+  userId?: string | null;
+  notificationId: string;
+  ip?: string | null;
+}) {
+  const row = await prisma.notification.findFirst({
+    where: { id: input.notificationId, companyId: input.companyId },
+  });
+  if (!row) throw new EducationError("NOT_FOUND", "找不到通知");
+  const queued = await prisma.notification.update({
+    where: { id: row.id },
+    data: { status: "QUEUED", error: null },
+  });
+  const result = await attemptSendNotification(queued);
+  await prisma.auditLog.create({
+    data: {
+      companyId: input.companyId,
+      userId: input.userId ?? null,
+      action: "EDUCATION_NOTIFICATION_SEND",
+      entity: "Notification",
+      entityId: row.id,
+      details: {
+        kind: row.kind,
+        recipientType: row.recipientType,
+        recipientEmail: row.recipientEmail,
+        status: result.status,
+        error: result.error,
+      },
+      ip: input.ip ?? null,
+    },
+  });
+  return { notification: formatNotification(result) };
+}
+
+export type OverdueSummary = {
+  asOf: string;
+  checked: number;
+  queued: number;
+  sent: number;
+  failed: number;
+  skipped: number;
+  deduped: number;
+  noEmail: number;
+};
+
+/**
+ * 逾期／過期學費催繳：
+ *  - 非 VOID、狀態 ISSUED/PARTIAL、尚欠餘額 > 0
+ *  - dueDate 早於 asOf；若 dueDate 為 null → 期別（YYYY-MM）已過（早於 asOf 所屬月份）
+ *  - 每位有電郵嘅學生／家長建立 TUITION_OVERDUE 並即時寄出
+ *  - 7 日內同一學費單＋同一收件人已 SENT → 略過（dedupe）
+ */
+export async function generateOverdueNotifications(input: {
+  companyId: string;
+  userId?: string | null;
+  asOf?: string | null;
+  ip?: string | null;
+}): Promise<{ summary: OverdueSummary; notifications: NotificationView[] }> {
+  const asOfDate = input.asOf ? parseDate(input.asOf, "asOf") : new Date();
+  const asOf = asOfDate.toISOString().slice(0, 10);
+  const asOfMonth = asOf.slice(0, 7);
+  const company = await prisma.company.findUnique({
+    where: { id: input.companyId },
+    select: { name: true },
+  });
+  const companyName = company?.name ?? "教育中心";
+  const rows = await prisma.tuitionInvoice.findMany({
+    where: {
+      companyId: input.companyId,
+      status: { in: ["ISSUED", "PARTIAL"] },
+    },
+    include: TUITION_INCLUDE,
+    orderBy: [{ period: "asc" }, { createdAt: "asc" }],
+  });
+  const since = new Date(Date.now() - 7 * 86_400_000);
+  const summary: OverdueSummary = {
+    asOf,
+    checked: 0,
+    queued: 0,
+    sent: 0,
+    failed: 0,
+    skipped: 0,
+    deduped: 0,
+    noEmail: 0,
+  };
+  const createdViews: NotificationView[] = [];
+  for (const inv of rows) {
+    if (inv.tradeDocument?.status === "VOID") continue;
+    if (inv.status !== "ISSUED" && inv.status !== "PARTIAL") continue;
+    const paid = inv.receipts.reduce((sum, r) => sum.plus(r.amount), DECIMAL_ZERO);
+    const remaining = inv.total.minus(paid);
+    if (remaining.lte(0)) continue;
+    const dueKey = formatDate(inv.dueDate);
+    const overdue = dueKey
+      ? dueKey < asOf
+      : PERIOD_RE.test(inv.period) && inv.period < asOfMonth;
+    if (!overdue) continue;
+    summary.checked += 1;
+
+    const student = inv.student;
+    const guardians = await resolveInvoiceGuardians(input.companyId, inv);
+    const recipients: Array<{
+      recipientType: NotificationRecipientTypeValue;
+      name: string;
+      email: string | null;
+      phone: string | null;
+      guardianId: string | null;
+    }> = [
+      {
+        recipientType: "STUDENT",
+        name: student.name,
+        email: student.email,
+        phone: student.phone,
+        guardianId: null,
+      },
+      ...guardians.map((g) => ({
+        recipientType: "GUARDIAN" as const,
+        name: g.name,
+        email: g.email,
+        phone: g.whatsappPhone ?? g.phone,
+        guardianId: g.id,
+      })),
+    ];
+
+    const courseText = `${inv.enrollment.course.name}${
+      inv.enrollment.courseClass ? `（${inv.enrollment.courseClass.name}）` : ""
+    }`;
+    const docNo = inv.tradeDocument?.docNo ?? inv.period;
+    const remainingText = remaining.toFixed(2);
+    const paidText = paid.toFixed(2);
+    const totalText = inv.total.toFixed(2);
+    const dueText = dueKey ?? "未設定";
+    const subject = `【${companyName}】學費逾期催繳：${docNo}（${student.name} · 尚欠 HK$ ${remainingText}）`;
+    const meta = {
+      docNo: inv.tradeDocument?.docNo ?? null,
+      period: inv.period,
+      total: totalText,
+      paid: paidText,
+      remaining: remainingText,
+      dueDate: dueKey,
+      invoiceId: inv.id,
+      enrollmentId: inv.enrollmentId,
+    };
+
+    for (const recipient of recipients) {
+      const email = recipient.email?.trim();
+      if (!email) {
+        summary.noEmail += 1;
+        continue;
+      }
+      const recent = await prisma.notification.findFirst({
+        where: {
+          companyId: input.companyId,
+          kind: "TUITION_OVERDUE",
+          tuitionInvoiceId: inv.id,
+          recipientType: recipient.recipientType,
+          recipientEmail: email,
+          status: "SENT",
+          sentAt: { gte: since },
+        },
+        select: { id: true },
+      });
+      if (recent) {
+        summary.deduped += 1;
+        summary.skipped += 1;
+        continue;
+      }
+      const body = [
+        `${recipient.name} 你好：`,
+        "",
+        `以下學費單已逾期，請盡快安排繳費：`,
+        `• 學費單號：${docNo}`,
+        `• 學生：${student.name}（${student.studentNo}）`,
+        `• 課程：${courseText}`,
+        `• 期別：${inv.period}`,
+        `• 應繳總額：HK$ ${totalText}`,
+        `• 已收金額：HK$ ${paidText}`,
+        `• 尚欠餘額：HK$ ${remainingText}`,
+        `• 到期日：${dueText}`,
+        "",
+        "你可以到家長 Portal 查看及下載學費單 PDF，或聯絡中心職員安排付款。",
+        "",
+        `— ${companyName}`,
+      ].join("\n");
+      try {
+        const view = await createAndSendNotification({
+          companyId: input.companyId,
+          kind: "TUITION_OVERDUE",
+          recipientType: recipient.recipientType,
+          recipientName: recipient.name,
+          recipientEmail: email,
+          recipientPhone: recipient.phone,
+          studentId: student.id,
+          guardianId: recipient.guardianId,
+          enrollmentId: inv.enrollmentId,
+          tuitionInvoiceId: inv.id,
+          subject,
+          body,
+          meta,
+          createdById: input.userId ?? null,
+        });
+        summary.queued += 1;
+        if (view.status === "SENT") summary.sent += 1;
+        else if (view.status === "FAILED") summary.failed += 1;
+        else summary.skipped += 1;
+        createdViews.push(view);
+      } catch (err) {
+        console.error("[education] 建立逾期催繳通知失敗", err);
+        summary.failed += 1;
+      }
+    }
+  }
+  await prisma.auditLog.create({
+    data: {
+      companyId: input.companyId,
+      userId: input.userId ?? null,
+      action: "EDUCATION_NOTIFICATION_OVERDUE",
+      entity: "Notification",
+      entityId: null,
+      details: { ...summary },
+      ip: input.ip ?? null,
+    },
+  });
+  return { summary, notifications: createdViews };
 }

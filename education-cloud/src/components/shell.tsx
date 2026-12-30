@@ -42,6 +42,8 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
       { href: "/dashboard/receipts", label: "🧾 收據核對", icon: "clipboard" },
       { href: "/dashboard/attendance", label: "🗓️ 點名同補堂", icon: "calendar" },
       { href: "/dashboard/timetable", label: "📅 月曆堂表", icon: "calendar" },
+      { href: "/dashboard/bookings", label: "📅 課程預約／會員", icon: "calendar" },
+      { href: "/dashboard/notifications", label: "🔔 通知", icon: "mail" },
       { href: "/dashboard/quotations", label: "📄 報價／發票／收據／對帳單", icon: "fileText" },
     ],
   },

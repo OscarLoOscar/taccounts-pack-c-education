@@ -379,3 +379,173 @@ export function renderTimetableHtml(view: TimetablePdfView): string {
 </body>
 </html>`;
 }
+
+// ---------- Month-grid timetable（月曆時間表） ----------
+
+const MONTH_TIMETABLE_CSS = `
+  @page { size: A4 landscape; margin: 9mm 9mm 11mm 9mm; }
+  body { font-size: 9pt; }
+  .month-summary {
+    display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 10px;
+    padding: 7px 10px; background: #f1f5f9; border-radius: 6px; font-size: 9.5pt;
+  }
+  .month-summary strong { color: #0f2f3f; }
+  table.month-grid { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 10px; }
+  table.month-grid th.weekday {
+    padding: 5px 4px; background: #0f2f3f; color: #fff; font-size: 9pt;
+    font-weight: 700; border: 1px solid #0f2f3f; text-align: center;
+  }
+  table.month-grid th.weekday.weekend { background: #334e5c; border-color: #334e5c; }
+  table.month-grid tr.month-row { page-break-inside: avoid; }
+  table.month-grid td.day-cell {
+    border: 1px solid #cbd5e1; vertical-align: top; padding: 3px 4px 4px;
+    height: 92px; width: 14.28%; background: #fff;
+  }
+  table.month-grid td.day-cell.empty { background: #f8fafc; }
+  table.month-grid td.day-cell.sunday { background: #fbfbfd; }
+  .day-head { display: flex; align-items: baseline; gap: 4px; border-bottom: 1px solid #e2e8f0; padding-bottom: 2px; margin-bottom: 3px; }
+  .day-num { font-size: 10pt; font-weight: 800; color: #0f2f3f; }
+  .day-wd { font-size: 7pt; color: #64748b; }
+  .lesson {
+    margin-top: 3px; padding: 2px 3px; border-left: 2.5px solid #0f2f3f;
+    background: #f8fafc; border-radius: 2px; font-size: 7.2pt; line-height: 1.3;
+  }
+  .lesson.exception { border-left-color: #b45309; background: #fffbeb; }
+  .lesson.extra { border-left-color: #047857; background: #ecfdf5; }
+  .lesson-time { font-weight: 700; color: #0f2f3f; }
+  .lesson-course { font-weight: 600; color: #1f2933; }
+  .lesson-meta { color: #52606d; }
+  .lesson-tag { display: inline-block; margin-left: 3px; padding: 0 3px; border-radius: 3px; background: #e2e8f0; color: #475569; font-size: 6.5pt; }
+  .month-empty { margin-top: 14px; padding: 16px; text-align: center; color: #64748b; border: 1px dashed #cbd5e1; border-radius: 6px; }
+`;
+
+const WEEKDAY_HEADERS = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"];
+const WEEKDAY_SHORT = ["日", "一", "二", "三", "四", "五", "六"];
+
+export type TimetableMonthLesson = {
+  startTime: string;
+  endTime: string;
+  classCode: string;
+  className: string;
+  courseName: string;
+  tutorName?: string | null;
+  room?: string | null;
+  kind: "schedule" | "exception" | "extra";
+  note?: string | null;
+};
+
+export type TimetableMonthCell = {
+  /** YYYY-MM-DD */
+  date: string;
+  weekday: number;
+  lessons: TimetableMonthLesson[];
+};
+
+export type TimetableMonthPdfView = {
+  title: string;
+  /** YYYY-MM */
+  month: string;
+  company: PdfCompanyView;
+  /** 例如「班別：P4 English A（CLS-001）」；null = 全部班別 */
+  filterLabel?: string | null;
+  /** 星期一至日排列；空格用 null；長度為 7 的倍數 */
+  cells: Array<TimetableMonthCell | null>;
+  totalLessons: number;
+  activeDays: number;
+  generatedAt: string;
+};
+
+function renderMonthCell(cell: TimetableMonthCell | null): string {
+  if (!cell) return `<td class="day-cell empty"></td>`;
+  const [, m, d] = cell.date.split("-");
+  const monthNum = Number(m);
+  const dayNum = Number(d);
+  const isSunday = cell.weekday === 0;
+  const lessons = cell.lessons.length
+    ? cell.lessons
+        .map((lesson) => {
+          const kindClass = lesson.kind === "schedule" ? "" : ` ${lesson.kind}`;
+          const tag =
+            lesson.kind === "exception"
+              ? `<span class="lesson-tag">調堂</span>`
+              : lesson.kind === "extra"
+                ? `<span class="lesson-tag">加堂</span>`
+                : "";
+          const metas = [
+            `班別：${escapeHtml(lesson.className)}（${escapeHtml(lesson.classCode)}）`,
+            lesson.tutorName ? `導師：${escapeHtml(lesson.tutorName)}` : null,
+            lesson.room ? `房：${escapeHtml(lesson.room)}` : null,
+          ].filter(Boolean) as string[];
+          return `<div class="lesson${kindClass}">
+            <div class="lesson-time">⏰ ${escapeHtml(lesson.startTime)}–${escapeHtml(lesson.endTime)}${tag}</div>
+            <div class="lesson-course">${escapeHtml(lesson.courseName)}</div>
+            <div class="lesson-meta">${metas.join(" · ")}</div>
+            ${lesson.note ? `<div class="lesson-meta">📝 ${escapeHtml(lesson.note)}</div>` : ""}
+          </div>`;
+        })
+        .join("")
+    : "";
+  return `<td class="day-cell${isSunday ? " sunday" : ""}">
+    <div class="day-head">
+      <span class="day-num">${monthNum}月${dayNum}日</span>
+      <span class="day-wd">星期${WEEKDAY_SHORT[cell.weekday] ?? ""}</span>
+    </div>
+    ${lessons}
+  </td>`;
+}
+
+export function renderTimetableMonthHtml(view: TimetableMonthPdfView): string {
+  const rows: string[] = [];
+  const safeCells = view.cells.length ? view.cells : [];
+  // 補齊至 7 的倍數
+  const padded = [...safeCells];
+  while (padded.length % 7 !== 0) padded.push(null);
+  for (let i = 0; i < padded.length; i += 7) {
+    const week = padded.slice(i, i + 7);
+    rows.push(
+      `<tr class="month-row">${week.map((cell) => renderMonthCell(cell)).join("")}</tr>`,
+    );
+  }
+  const headerCells = WEEKDAY_HEADERS.map(
+    (label, index) =>
+      `<th class="weekday${index >= 5 ? " weekend" : ""}">${label}</th>`,
+  ).join("");
+  const [year, month] = view.month.split("-");
+  const headerRight = view.filterLabel
+    ? `月份：${escapeHtml(view.month)} · ${escapeHtml(view.filterLabel)}`
+    : `月份：${escapeHtml(view.month)}`;
+  return `<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <title>${escapeHtml(view.title)}</title>
+  <style>${EDUCATION_CSS}${MONTH_TIMETABLE_CSS}</style>
+</head>
+<body>
+  ${docHeaderHtml({
+    company: view.company,
+    kind: "月曆時間表 · MONTH TIMETABLE",
+    number: `${year} 年 ${Number(month)} 月`,
+  })}
+  <div class="month-summary">
+    <span><strong>中心：</strong>${escapeHtml(view.company.name)}</span>
+    <span><strong>${headerRight}</strong></span>
+    ${view.filterLabel ? "" : `<span><strong>範圍：</strong>全部班別</span>`}
+    <span><strong>本月堂數：</strong>${view.totalLessons} 堂</span>
+    <span><strong>上課日數：</strong>${view.activeDays} 日</span>
+  </div>
+  ${
+    rows.length
+      ? `<table class="month-grid">
+          <thead><tr>${headerCells}</tr></thead>
+          <tbody>${rows.join("")}</tbody>
+        </table>`
+      : `<div class="month-empty">本月未有堂（No lessons in this month）</div>`
+  }
+  <footer class="footer">
+    TAccount_J · 月曆時間表 Month Timetable · ${escapeHtml(view.title)} · ${escapeHtml(view.month)}
+    &nbsp;·&nbsp; 產生時間 ${escapeHtml(view.generatedAt)}
+  </footer>
+</body>
+</html>`;
+}

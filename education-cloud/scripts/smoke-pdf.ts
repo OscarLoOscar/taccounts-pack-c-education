@@ -21,6 +21,7 @@ import {
 import {
   renderParentStatementHtml,
   renderTimetableHtml,
+  renderTimetableMonthHtml,
   renderTuitionInvoiceHtml,
 } from "../src/server/pdf/education";
 import { renderHtmlToPdf, closePdfRenderer } from "../src/server/pdf/render";
@@ -429,6 +430,109 @@ cases.push({
         endDate: "2027-06-30",
       },
     ],
+    generatedAt,
+  }),
+});
+
+cases.push({
+  name: "EDU:timetable-month",
+  html: renderTimetableMonthHtml({
+    title: "ABC 教育中心 月曆時間表 2026-12",
+    month: "2026-12",
+    company,
+    filterLabel: null,
+    cells: [
+      null,
+      {
+        date: "2026-12-01",
+        weekday: 2,
+        lessons: [
+          {
+            startTime: "16:00",
+            endTime: "17:00",
+            classCode: "CLS-001",
+            className: "小學數學 P4 A 班",
+            courseName: "小學數學補習班",
+            tutorName: "陳老師",
+            room: "Room 1",
+            kind: "schedule",
+            note: null,
+          },
+        ],
+      },
+      {
+        date: "2026-12-02",
+        weekday: 3,
+        lessons: [
+          {
+            startTime: "16:00",
+            endTime: "17:00",
+            classCode: "CLS-002",
+            className: "英文拼音 P2 A 班",
+            courseName: "英文拼音班",
+            tutorName: "黃老師",
+            room: "Room 2",
+            kind: "exception",
+            note: "由 12 月 1 日調堂",
+          },
+          {
+            startTime: "18:00",
+            endTime: "19:00",
+            classCode: "CLS-003",
+            className: "中文寫作 P5 A 班",
+            courseName: "中文寫作班",
+            tutorName: "李老師",
+            room: "Room 3",
+            kind: "extra",
+            note: "單日落堂",
+          },
+        ],
+      },
+      { date: "2026-12-03", weekday: 4, lessons: [] },
+      { date: "2026-12-04", weekday: 5, lessons: [] },
+      { date: "2026-12-05", weekday: 6, lessons: [] },
+      { date: "2026-12-06", weekday: 0, lessons: [] },
+    ],
+    totalLessons: 3,
+    activeDays: 2,
+    generatedAt,
+  }),
+});
+
+cases.push({
+  name: "EDU:timetable-month-class",
+  html: renderTimetableMonthHtml({
+    title: "小學數學 P4 A 班 月曆時間表 2026-12",
+    month: "2026-12",
+    company,
+    filterLabel: "班別：小學數學 P4 A 班（CLS-001）",
+    cells: [
+      null,
+      {
+        date: "2026-12-08",
+        weekday: 2,
+        lessons: [
+          {
+            startTime: "16:00",
+            endTime: "17:00",
+            classCode: "CLS-001",
+            className: "小學數學 P4 A 班",
+            courseName: "小學數學補習班",
+            tutorName: "陳老師",
+            room: "Room 1",
+            kind: "schedule",
+            note: null,
+          },
+        ],
+      },
+      null,
+      null,
+      null,
+      null,
+      null,
+    ],
+    totalLessons: 1,
+    activeDays: 1,
     generatedAt,
   }),
 });
