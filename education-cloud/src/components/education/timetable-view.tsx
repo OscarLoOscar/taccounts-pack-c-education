@@ -32,6 +32,9 @@ type LessonClass = {
     phone: string | null;
   } | null;
   schedules: ScheduleItem[];
+  status?: string | null;
+  startDate?: string | Date | null;
+  endDate?: string | Date | null;
   _count: { enrollments: number };
 };
 
@@ -108,6 +111,41 @@ function dateLabel(d: Date): string {
   return `${dateKey(d)} ${weekdayName(d.getDay())}`;
 }
 
+function monthLabel(d: Date): string {
+  return `${d.getFullYear()}年${d.getMonth() + 1}月`;
+}
+
+/** 班別 startDate / endDate（Date 或 ISO 字串）→ YYYY-MM-DD（@db.Date 以 UTC 午夜存） */
+function toDateOnlyKey(value: string | Date | null | undefined): string | null {
+  if (!value) return null;
+  if (typeof value === "string") return value.slice(0, 10);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${value.getUTCFullYear()}-${pad(value.getUTCMonth() + 1)}-${pad(value.getUTCDate())}`;
+}
+
+function isClassActive(cls: LessonClass): boolean {
+  if (cls.status == null) return true;
+  return cls.status.toLowerCase() === "active";
+}
+
+/** 某日有冇呢一堂：星期吻合 + 班別生效 + 日期喺 startDate～endDate 之內 */
+function lessonRunsOn(lesson: Lesson, date: Date): boolean {
+  if (lesson.weekday !== date.getDay()) return false;
+  if (!isClassActive(lesson.cls)) return false;
+  const key = dateKey(date);
+  const start = toDateOnlyKey(lesson.cls.startDate);
+  const end = toDateOnlyKey(lesson.cls.endDate);
+  if (start && key < start) return false;
+  if (end && key > end) return false;
+  return true;
+}
+
+function lessonsOnDate(all: Lesson[], date: Date): Lesson[] {
+  return all.filter((lesson) => lessonRunsOn(lesson, date)).sort(byStartTime);
+}
+
+const MONTH_VISIBLE_LESSONS = 2;
+
 /** 本星期（星期一至星期日）入面對應 weekday 嘅日期 */
 function dateInWeekOf(base: Date, weekday: number): Date {
   const mondayOffset = (base.getDay() + 6) % 7;
@@ -131,6 +169,10 @@ export function TimetableView() {
 
   const [today] = useState<Date>(() => startOfDay(new Date()));
   const [selectedDate, setSelectedDate] = useState<Date>(() => startOfDay(new Date()));
+  const [monthCursor, setMonthCursor] = useState<Date>(
+    () => new Date(today.getFullYear(), today.getMonth(), 1),
+  );
+  const [refreshing, setRefreshing] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
 
@@ -188,8 +230,8 @@ export function TimetableView() {
 
   const selectedWeekday = selectedDate.getDay();
   const dayLessons = useMemo(
-    () => lessons.filter((lesson) => lesson.weekday === selectedWeekday).sort(byStartTime),
-    [lessons, selectedWeekday],
+    () => lessonsOnDate(lessons, selectedDate),
+    [lessons, selectedDate],
   );
   const dayTutors = useMemo(() => {
     const map = new Map<string, { id: string; name: string }>();
@@ -213,6 +255,43 @@ export function TimetableView() {
     return map;
   }, [lessons]);
 
+  const todayKey = dateKey(today);
+  const selectedKey = dateKey(selectedDate);
+
+  // 月曆格仔：星期一 → 星期日，補齊頭尾空白格
+  const monthCells = useMemo(() => {
+    const year = monthCursor.getFullYear();
+    const month = monthCursor.getMonth();
+    const leading = (new Date(year, month, 1).getDay() + 6) % 7;
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const cells: { key: string; date: Date | null }[] = [];
+    for (let i = 0; i < leading; i += 1) cells.push({ key: `lead-${i}`, date: null });
+    for (let day = 1; day <= daysInMonth; day += 1) {
+      const date = new Date(year, month, day);
+      cells.push({ key: dateKey(date), date });
+    }
+    let trail = 0;
+    while (cells.length % 7 !== 0) {
+      cells.push({ key: `trail-${trail}`, date: null });
+      trail += 1;
+    }
+    return cells;
+  }, [monthCursor]);
+
+  // 將每週時間表投影落本月每一日（只計生效中 + 日期範圍內嘅班別）
+  const monthProjection = useMemo(() => {
+    const map = new Map<string, Lesson[]>();
+    let total = 0;
+    for (const cell of monthCells) {
+      if (!cell.date) continue;
+      const list = lessonsOnDate(lessons, cell.date);
+      if (list.length === 0) continue;
+      map.set(cell.key, list);
+      total += list.length;
+    }
+    return { map, total, daysWithLessons: map.size };
+  }, [monthCells, lessons]);
+
   const loading = classesQ.isLoading || tutorsQ.isLoading;
   const queryError = classesQ.error ?? tutorsQ.error;
 
@@ -229,8 +308,35 @@ export function TimetableView() {
     }
   }
 
+  function selectDate(d: Date) {
+    const day = startOfDay(d);
+    setSelectedDate(day);
+    setMonthCursor(new Date(day.getFullYear(), day.getMonth(), 1));
+  }
+
   function goToWeekday(weekday: number) {
-    setSelectedDate(dateInWeekOf(today, weekday));
+    selectDate(dateInWeekOf(today, weekday));
+  }
+
+  function goToToday() {
+    selectDate(new Date());
+  }
+
+  function shiftMonth(delta: number) {
+    setMonthCursor((cur) => new Date(cur.getFullYear(), cur.getMonth() + delta, 1));
+  }
+
+  async function refreshTimetable() {
+    setRefreshing(true);
+    try {
+      await Promise.all([
+        utils.education.class.list.invalidate(),
+        utils.education.tutor.list.invalidate(),
+      ]);
+      await Promise.all([classesQ.refetch(), tutorsQ.refetch()]);
+    } finally {
+      setRefreshing(false);
+    }
   }
 
   return (
@@ -298,6 +404,172 @@ export function TimetableView() {
 
       {!loading && !queryError && lessons.length > 0 && (
         <>
+          {/* 每月月曆 */}
+          <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-semibold text-slate-900">🗓️ 每月月曆</h2>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => shiftMonth(-1)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
+                >
+                  ◀️ 上個月
+                </button>
+                <span className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 font-mono text-sm font-semibold text-blue-700">
+                  📅 {monthLabel(monthCursor)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => shiftMonth(1)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
+                >
+                  下個月 ▶️
+                </button>
+                <button
+                  type="button"
+                  onClick={goToToday}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
+                >
+                  📍 今日
+                </button>
+              </div>
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                <span className="text-xs text-slate-600">
+                  📊 本月共 {monthProjection.total} 堂・📅 {monthProjection.daysWithLessons} 日有堂
+                </span>
+                <button
+                  type="button"
+                  onClick={refreshTimetable}
+                  disabled={refreshing}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                >
+                  🔄 {refreshing ? "更新中…" : "重新整理"}
+                </button>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <div className="min-w-[900px]">
+                <div className="grid grid-cols-7 gap-1">
+                  {WEEK_ORDER.map((weekday) => (
+                    <div
+                      key={weekday}
+                      className={`rounded-t-lg border px-2 py-1.5 text-center text-xs font-medium ${
+                        weekday === 0 || weekday === 6
+                          ? "border-slate-200 bg-slate-100 text-slate-500"
+                          : "border-slate-200 bg-slate-50 text-slate-600"
+                      }`}
+                    >
+                      📅 {weekdayName(weekday)}
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-1 grid grid-cols-7 gap-1">
+                  {monthCells.map((cell) => {
+                    if (!cell.date) {
+                      return (
+                        <div
+                          key={cell.key}
+                          aria-hidden="true"
+                          className="min-h-[112px] rounded-lg border border-dashed border-slate-100 bg-slate-50/40"
+                        />
+                      );
+                    }
+                    const date = cell.date;
+                    const isToday = cell.key === todayKey;
+                    const isSelected = cell.key === selectedKey;
+                    const isWeekend = date.getDay() === 0 || date.getDay() === 6;
+                    const cellLessons = monthProjection.map.get(cell.key) ?? [];
+                    const visibleLessons = cellLessons.slice(0, MONTH_VISIBLE_LESSONS);
+                    const hiddenCount = cellLessons.length - visibleLessons.length;
+                    return (
+                      <button
+                        key={cell.key}
+                        type="button"
+                        onClick={() => selectDate(date)}
+                        aria-pressed={isSelected}
+                        title={`睇 ${dateLabel(date)} 嘅堂（${cellLessons.length} 堂）`}
+                        className={`flex min-h-[112px] flex-col gap-1 rounded-lg border p-1.5 text-left align-top transition-colors ${
+                          isSelected
+                            ? "border-blue-500 bg-blue-50/70 ring-2 ring-blue-300"
+                            : isToday
+                              ? "border-blue-400 bg-blue-50 hover:bg-blue-50/70"
+                              : isWeekend
+                                ? "border-slate-200 bg-slate-50/70 hover:bg-slate-100"
+                                : "border-slate-200 bg-white hover:bg-slate-50"
+                        }`}
+                      >
+                        <div className="flex items-center gap-1">
+                          <span
+                            className={`text-sm font-semibold ${
+                              isToday
+                                ? "text-blue-700"
+                                : isWeekend
+                                  ? "text-slate-500"
+                                  : "text-slate-800"
+                            }`}
+                          >
+                            {date.getDate()}
+                          </span>
+                          {isToday && (
+                            <span className="rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] text-white">
+                              今日
+                            </span>
+                          )}
+                          {cellLessons.length > 0 && (
+                            <span className="ml-auto rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                              {cellLessons.length} 堂
+                            </span>
+                          )}
+                        </div>
+                        {cellLessons.length === 0 ? (
+                          <span className="text-[11px] text-slate-300">—</span>
+                        ) : (
+                          <div className="space-y-1">
+                            {visibleLessons.map((lesson) => {
+                              const style = tutorStyle(lesson.cls.tutor);
+                              return (
+                                <div
+                                  key={lesson.key}
+                                  className={`rounded border border-l-2 border-slate-200 bg-white px-1.5 py-1 text-[11px] leading-tight shadow-sm ${style.accent}`}
+                                >
+                                  <div className="truncate font-mono text-[10px] font-medium text-slate-600">
+                                    ⏰ {slotLabel(lesson)}
+                                  </div>
+                                  <div className="truncate font-medium text-slate-900">
+                                    📚 {lesson.cls.course.name}
+                                  </div>
+                                  <div className="truncate text-slate-600">
+                                    🏫 {lesson.cls.name}
+                                  </div>
+                                  <span
+                                    className={`mt-0.5 inline-flex max-w-full items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${style.chip}`}
+                                  >
+                                    <span aria-hidden="true">
+                                      {tutorEmoji(lesson.cls.tutor)}
+                                    </span>
+                                    <span className="truncate">
+                                      {lesson.cls.tutor?.name ?? "未安排導師"}
+                                    </span>
+                                  </span>
+                                </div>
+                              );
+                            })}
+                            {hiddenCount > 0 && (
+                              <div className="rounded bg-slate-100 px-1.5 py-0.5 text-center text-[10px] font-medium text-slate-600">
+                                +{hiddenCount} 堂
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </section>
+
           {/* 每週時間表 grid */}
           <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -422,21 +694,21 @@ export function TimetableView() {
               <div className="ml-auto flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setSelectedDate((d) => addDays(d, -1))}
+                  onClick={() => selectDate(addDays(selectedDate, -1))}
                   className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
                 >
                   ◀️ 上一日
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedDate(today)}
+                  onClick={goToToday}
                   className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
                 >
                   📍 今日
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedDate((d) => addDays(d, 1))}
+                  onClick={() => selectDate(addDays(selectedDate, 1))}
                   className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
                 >
                   下一日 ▶️
@@ -451,7 +723,7 @@ export function TimetableView() {
                   <button
                     key={weekday}
                     type="button"
-                    onClick={() => goToWeekday(weekday)}
+                    onClick={() => selectDate(dateInWeekOf(selectedDate, weekday))}
                     aria-pressed={active}
                     className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                       active
