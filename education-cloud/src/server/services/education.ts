@@ -626,6 +626,224 @@ export async function listClasses(companyId: string, options: { courseId?: strin
 }
 
 // ============================================================
+// 班別時間表（ClassSchedule）：拖拉改時間／新增／刪除
+// ============================================================
+
+type ScheduleSlotInput = {
+  weekday: number;
+  startTime: string;
+  endTime: string;
+};
+
+function assertScheduleSlot(slot: ScheduleSlotInput): void {
+  if (!Number.isInteger(slot.weekday) || slot.weekday < 0 || slot.weekday > 6) {
+    throw new EducationError("VALIDATION", "星期必須為 0-6（0＝星期日）");
+  }
+  if (!TIME_RE.test(slot.startTime) || !TIME_RE.test(slot.endTime)) {
+    throw new EducationError("VALIDATION", "時間格式必須為 HH:MM");
+  }
+  if (slot.endTime <= slot.startTime) {
+    throw new EducationError("VALIDATION", "結束時間必須遲過開始時間");
+  }
+}
+
+const WEEKDAY_TEXT = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
+
+/** 檢查同班別／同導師同時段有冇重疊（HH:MM 零填充字串可直接比較） */
+async function assertNoScheduleOverlap(
+  tx: Prisma.TransactionClient,
+  args: {
+    companyId: string;
+    classId: string;
+    tutorId: string | null;
+    tutorName: string | null;
+    weekday: number;
+    startTime: string;
+    endTime: string;
+    excludeScheduleId?: string;
+  },
+): Promise<void> {
+  const hits = await tx.classSchedule.findMany({
+    where: {
+      companyId: args.companyId,
+      weekday: args.weekday,
+      startTime: { lt: args.endTime },
+      endTime: { gt: args.startTime },
+      ...(args.excludeScheduleId ? { id: { not: args.excludeScheduleId } } : {}),
+      OR: [
+        { classId: args.classId },
+        ...(args.tutorId ? [{ courseClass: { tutorId: args.tutorId } }] : []),
+      ],
+    },
+    include: { courseClass: { select: { id: true, name: true } } },
+  });
+  const messages: string[] = [];
+  const sameClass = hits.find((h) => h.classId === args.classId);
+  if (sameClass) {
+    messages.push(
+      `班別「${sameClass.courseClass.name}」${WEEKDAY_TEXT[sameClass.weekday]} ${sameClass.startTime}–${sameClass.endTime} 已經有堂`,
+    );
+  }
+  const tutorHits = hits.filter((h) => h.classId !== args.classId);
+  if (tutorHits.length > 0) {
+    const hit = tutorHits[0];
+    messages.push(
+      `導師 ${args.tutorName ?? ""} ${WEEKDAY_TEXT[hit.weekday]} ${hit.startTime}–${hit.endTime} 已經有堂（${hit.courseClass.name}）`,
+    );
+  }
+  if (messages.length > 0) {
+    throw new EducationError("CONFLICT", `時間撞咗：${messages.join("；")}`);
+  }
+}
+
+export async function updateClassSchedule(input: {
+  companyId: string;
+  userId: string;
+  scheduleId: string;
+  weekday: number;
+  startTime: string;
+  endTime: string;
+  ip?: string | null;
+}) {
+  assertScheduleSlot(input);
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.classSchedule.findFirst({
+      where: { id: input.scheduleId, companyId: input.companyId },
+      include: {
+        courseClass: {
+          select: { id: true, name: true, code: true, tutorId: true, tutor: { select: { name: true } } },
+        },
+      },
+    });
+    if (!existing) throw new EducationError("NOT_FOUND", "找不到課堂時間");
+    await assertNoScheduleOverlap(tx, {
+      companyId: input.companyId,
+      classId: existing.classId,
+      tutorId: existing.courseClass.tutorId,
+      tutorName: existing.courseClass.tutor?.name ?? null,
+      weekday: input.weekday,
+      startTime: input.startTime,
+      endTime: input.endTime,
+      excludeScheduleId: existing.id,
+    });
+    const updated = await tx.classSchedule.update({
+      where: { id: existing.id },
+      data: { weekday: input.weekday, startTime: input.startTime, endTime: input.endTime },
+    });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_SCHEDULE_UPDATE",
+        entity: "ClassSchedule",
+        entityId: updated.id,
+        details: {
+          classId: existing.classId,
+          className: existing.courseClass.name,
+          from: {
+            weekday: existing.weekday,
+            startTime: existing.startTime,
+            endTime: existing.endTime,
+          },
+          to: { weekday: input.weekday, startTime: input.startTime, endTime: input.endTime },
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return updated;
+  });
+}
+
+export async function createClassSchedule(input: {
+  companyId: string;
+  userId: string;
+  classId: string;
+  weekday: number;
+  startTime: string;
+  endTime: string;
+  ip?: string | null;
+}) {
+  assertScheduleSlot(input);
+  return prisma.$transaction(async (tx) => {
+    const cls = await tx.courseClass.findFirst({
+      where: { id: input.classId, companyId: input.companyId },
+      select: { id: true, name: true, code: true, tutorId: true, tutor: { select: { name: true } } },
+    });
+    if (!cls) throw new EducationError("NOT_FOUND", "找不到班別");
+    await assertNoScheduleOverlap(tx, {
+      companyId: input.companyId,
+      classId: cls.id,
+      tutorId: cls.tutorId,
+      tutorName: cls.tutor?.name ?? null,
+      weekday: input.weekday,
+      startTime: input.startTime,
+      endTime: input.endTime,
+    });
+    const created = await tx.classSchedule.create({
+      data: {
+        companyId: input.companyId,
+        classId: cls.id,
+        weekday: input.weekday,
+        startTime: input.startTime,
+        endTime: input.endTime,
+      },
+    });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_SCHEDULE_CREATE",
+        entity: "ClassSchedule",
+        entityId: created.id,
+        details: {
+          classId: cls.id,
+          className: cls.name,
+          weekday: input.weekday,
+          startTime: input.startTime,
+          endTime: input.endTime,
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return created;
+  });
+}
+
+export async function deleteClassSchedule(input: {
+  companyId: string;
+  userId: string;
+  scheduleId: string;
+  ip?: string | null;
+}) {
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.classSchedule.findFirst({
+      where: { id: input.scheduleId, companyId: input.companyId },
+      include: { courseClass: { select: { id: true, name: true } } },
+    });
+    if (!existing) throw new EducationError("NOT_FOUND", "找不到課堂時間");
+    await tx.classSchedule.delete({ where: { id: existing.id } });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_SCHEDULE_DELETE",
+        entity: "ClassSchedule",
+        entityId: existing.id,
+        details: {
+          classId: existing.classId,
+          className: existing.courseClass.name,
+          weekday: existing.weekday,
+          startTime: existing.startTime,
+          endTime: existing.endTime,
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return { id: existing.id };
+  });
+}
+
+// ============================================================
 // 課程導師排位（配搭表）：指派導師 + 拖拉排序
 // ============================================================
 

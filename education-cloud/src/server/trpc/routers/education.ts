@@ -15,11 +15,13 @@ import {
   assignTutorToCourse,
   attachTuitionReceiptInvoice,
   confirmTuitionReceipt,
+  createClassSchedule,
   createCourse,
   createCourseClass,
   createStudent,
   createTuitionReceipt,
   createTutor,
+  deleteClassSchedule,
   enrollStudent,
   generateParentStatementPdf,
   generateTimetablePdf,
@@ -40,10 +42,13 @@ import {
   reorderCourses,
   reorderTutors,
   scheduleMakeup,
+  updateClassSchedule,
   updateMakeupStatus,
 } from "@/server/services/education";
 
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "日期格式應為 YYYY-MM-DD");
+const TIME = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "時間格式必須為 HH:MM");
+const WEEKDAY = z.number().int().min(0).max(6);
 const PLAN = z.enum(["PER_LESSON", "MONTHLY", "PER_TERM"]);
 const DISCOUNT = z.enum(["NONE", "PERCENT", "FIXED"]);
 const AMOUNT = z.union([z.string(), z.number()]);
@@ -294,6 +299,77 @@ export const educationRouter = router({
             userId: ctx.session.user.id,
             courseId: input.courseId,
             ids: input.ids,
+            ip: ctx.ip,
+          });
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+
+  /** 班別時間表：拖拉改時間／人手設定／新增／刪除 */
+  schedule: router({
+    update: authed
+      .input(
+        z.object({
+          scheduleId: z.string().min(1),
+          weekday: WEEKDAY,
+          startTime: TIME,
+          endTime: TIME,
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const schedule = await updateClassSchedule({
+            companyId,
+            userId: ctx.session.user.id,
+            scheduleId: input.scheduleId,
+            weekday: input.weekday,
+            startTime: input.startTime,
+            endTime: input.endTime,
+            ip: ctx.ip,
+          });
+          return { schedule };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    create: authed
+      .input(
+        z.object({
+          classId: z.string().min(1),
+          weekday: WEEKDAY,
+          startTime: TIME,
+          endTime: TIME,
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const schedule = await createClassSchedule({
+            companyId,
+            userId: ctx.session.user.id,
+            classId: input.classId,
+            weekday: input.weekday,
+            startTime: input.startTime,
+            endTime: input.endTime,
+            ip: ctx.ip,
+          });
+          return { schedule };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    delete: authed
+      .input(z.object({ scheduleId: z.string().min(1) }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await deleteClassSchedule({
+            companyId,
+            userId: ctx.session.user.id,
+            scheduleId: input.scheduleId,
             ip: ctx.ip,
           });
         } catch (e) {
