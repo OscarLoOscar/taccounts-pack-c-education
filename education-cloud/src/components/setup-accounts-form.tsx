@@ -6,6 +6,7 @@
  *  - 或 ⚡ 自動產生 Token 連結：對方自己開連結填電郵開帳號
  */
 import { useState } from "react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/icons";
 import { friendlyError, roleLabel } from "@/lib/display";
@@ -269,6 +270,15 @@ export function SetupAccountsForm({ requireToken = false }: { requireToken?: boo
             {copied === "link" ? "✅ 已複製" : "📋 複製連結"}
           </Button>
         </div>
+      )}
+
+      {(success || invite) && (
+        <Link
+          href="/login"
+          className="block w-full text-center rounded-lg bg-blue-600 text-white py-2 text-sm font-medium hover:bg-blue-700"
+        >
+          🔐 前往登入
+        </Link>
       )}
     </div>
   );
