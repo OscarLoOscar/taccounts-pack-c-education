@@ -1,8 +1,10 @@
 import { connection } from "next/server";
 import { auth } from "@/auth";
 import { redirect } from "next/navigation";
+import Link from "next/link";
 import { UsersManager } from "@/components/users-manager";
 import { getActiveMembership } from "@/server/authz";
+import { isFirstUser } from "@/server/first-user-account";
 
 export const metadata = { title: "👥 同事帳號 — 教育中心會計系統" };
 export const instant = false;
@@ -14,9 +16,21 @@ export default async function UsersPage() {
   if (!membership || (membership.role !== "ADMIN" && membership.role !== "OWNER")) {
     redirect("/dashboard");
   }
+  // 只有系統第一個用戶（/setup 建立嘅老闆）先見到「幫人開帳號」入口
+  const firstUser = await isFirstUser(session?.user?.id);
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-bold text-slate-900">👥 同事帳號</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-xl font-bold text-slate-900">👥 同事帳號</h1>
+        {firstUser && (
+          <Link
+            href="/setup/accounts"
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          >
+            ⚙️ 幫人開帳號（/setup/accounts）
+          </Link>
+        )}
+      </div>
       <UsersManager />
     </div>
   );

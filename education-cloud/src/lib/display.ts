@@ -60,6 +60,7 @@ const AUDIT_ACTION_LABEL: Record<string, string> = {
   INVITE_ACCEPT: "接受邀請",
   PASSWORD_RESET: "重設密碼",
   SETUP_COMPLETE: "完成系統安裝",
+  SETUP_ACCOUNT_CREATE: "第一個用戶幫人開帳號",
   SUBSCRIPTION_UPDATED: "更新付款訂閱",
   PERIOD_LOCK: "封帳",
   PERIOD_UNLOCK: "解封帳目",
