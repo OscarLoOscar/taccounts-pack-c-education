@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { trpc } from "@/lib/trpc/client";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/icons";
@@ -8,6 +8,7 @@ import { formatDate, formatDateTime, formatMoney, friendlyError } from "@/lib/di
 import {
   ErrorNote,
   Field,
+  INVOICE_STATUS_LABEL,
   RECEIPT_STATUS_CLASS,
   RECEIPT_STATUS_LABEL,
   StatusBadge,
@@ -39,12 +40,25 @@ type ReceiptRowData = {
   matchConfidence: number;
   sourceFilename: string | null;
   sourceSha256: string | null;
+  sourceMimeType?: string | null;
+  hasSourceFile?: boolean;
   extractedJson: unknown;
   receiptDocNo: string | null;
   tradeDocumentId: string | null;
   tuitionInvoiceId: string | null;
   createdAt: string;
 };
+
+function refundInfoOf(extractedJson: unknown): { reason: string | null; refundedAt: string } | null {
+  if (!extractedJson || typeof extractedJson !== "object" || Array.isArray(extractedJson)) return null;
+  const refund = (extractedJson as Record<string, unknown>).refund;
+  if (!refund || typeof refund !== "object" || Array.isArray(refund)) return null;
+  const r = refund as Record<string, unknown>;
+  return {
+    reason: typeof r.reason === "string" ? r.reason : null,
+    refundedAt: typeof r.refundedAt === "string" ? r.refundedAt : "",
+  };
+}
 
 const MATCH_METHOD_LABEL: Record<string, string> = {
   none: "未配對",
@@ -69,6 +83,7 @@ function ReceiptRow({
   const attachM = trpc.education.receipt.attach.useMutation();
   const confirmM = trpc.education.receipt.confirm.useMutation();
   const rejectM = trpc.education.receipt.reject.useMutation();
+  const refundM = trpc.education.receipt.refund.useMutation();
   const [attachDocNo, setAttachDocNo] = useState("");
   const [bank, setBank] = useState<"1102" | "1101">("1102");
   const [busy, setBusy] = useState<string | null>(null);
@@ -123,6 +138,24 @@ function ReceiptRow({
     });
   }
 
+  async function onRefund() {
+    if (
+      !window.confirm(
+        `↩️ 確定退款（沖銷）呢張 ${formatMoney(receipt.amount)} 已確認收據？會作廢對應收據文件並反向沖銷分錄，學費單狀態會重新計算。`,
+      )
+    ) {
+      return;
+    }
+    const reason = window.prompt("↩️ 退款原因（例如：家長取消／重複入數）");
+    if (reason === null) return;
+    await run("refund", async () => {
+      const res = await refundM.mutateAsync({ receiptId: receipt.id, reason: toNullable(reason) });
+      return `↩️ 已退款（沖銷收據），學費單狀態更新為 ${INVOICE_STATUS_LABEL[res.invoiceStatus] ?? res.invoiceStatus}。`;
+    });
+  }
+
+  const refundInfo = refundInfoOf(receipt.extractedJson);
+
   async function onDownloadPdf() {
     if (!receipt.tradeDocumentId) return;
     setRowError(null);
@@ -172,6 +205,23 @@ function ReceiptRow({
             )}
           </div>
         )}
+        {receipt.hasSourceFile && (
+          <a
+            data-testid="receipt-original-link"
+            href={`/api/education/receipts/${receipt.id}/file`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-1 inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-medium text-blue-600 hover:bg-blue-50"
+          >
+            🖼️ 睇原圖
+          </a>
+        )}
+        {refundInfo && (
+          <div data-testid="receipt-refund-note" className="mt-1 text-[11px] text-red-600">
+            ↩️ 已退款{refundInfo.reason ? `：${refundInfo.reason}` : ""}
+            {refundInfo.refundedAt ? `（${formatDateTime(refundInfo.refundedAt)}）` : ""}
+          </div>
+        )}
         {receipt.extractedJson != null && (
           <details data-testid="receipt-extracted-json" className="mt-1 text-[11px] text-slate-500">
             <summary className="cursor-pointer select-none text-slate-600">
@@ -201,7 +251,21 @@ function ReceiptRow({
                 📄 收據 PDF
               </Button>
             )}
-            {receipt.status === "REJECTED" && <span className="text-xs text-slate-400">已拒絕</span>}
+            {receipt.status === "CONFIRMED" && (
+              <Button
+                variant="danger"
+                size="sm"
+                loading={busy === "refund"}
+                disabled={busy !== null}
+                onClick={onRefund}
+                icon={<Icon name="x" size={14} />}
+              >
+                ↩️ 退款（沖銷收據）
+              </Button>
+            )}
+            {receipt.status === "REJECTED" && (
+              <span className="text-xs text-slate-400">{refundInfo ? "已退款" : "已拒絕"}</span>
+            )}
           </div>
         ) : (
           <div className="space-y-2">
@@ -288,11 +352,82 @@ export function ReceiptsManager() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  // ---- upload receipt photo / PDF ----
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [upAmount, setUpAmount] = useState("");
+  const [upPayer, setUpPayer] = useState("");
+  const [upPaymentDate, setUpPaymentDate] = useState(() => todayString());
+  const [upBankRef, setUpBankRef] = useState("");
+  const [upStudent, setUpStudent] = useState("");
+  const [upInvoice, setUpInvoice] = useState("");
+  const [upReason, setUpReason] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
+
   const receipts = receiptsQ.data?.receipts ?? [];
   const openInvoices = (invoicesQ.data?.invoices ?? []).filter(
     (inv) => inv.docNo && (inv.status === "ISSUED" || inv.status === "PARTIAL"),
   );
   const openInvoiceDocNos = openInvoices.map((inv) => inv.docNo as string);
+
+  async function onUpload(e: FormEvent) {
+    e.preventDefault();
+    setUploadError(null);
+    setUploadSuccess(null);
+    if (!uploadFile) {
+      setUploadError("請先揀收據相片或 PDF 檔案");
+      return;
+    }
+    const form = new FormData();
+    form.append("file", uploadFile);
+    if (upAmount.trim()) form.append("amount", upAmount.trim());
+    if (upPayer.trim()) form.append("payer", upPayer.trim());
+    if (upPaymentDate.trim()) form.append("paymentDate", upPaymentDate.trim());
+    if (upBankRef.trim()) form.append("bankRef", upBankRef.trim());
+    if (upStudent.trim()) form.append("student", upStudent.trim());
+    if (upInvoice) form.append("invoice", upInvoice);
+    if (upReason.trim()) form.append("reason", upReason.trim());
+    setUploading(true);
+    try {
+      const res = await fetch("/api/education/receipts/upload", { method: "POST", body: form });
+      const data = (await res.json().catch(() => null)) as
+        | {
+            ok?: boolean;
+            duplicate?: boolean;
+            message?: string;
+            receipt?: { status: string; amount: string; invoiceDocNo?: string | null };
+          }
+        | null;
+      if (!res.ok || !data?.ok || !data.receipt) {
+        setUploadError(data?.message ?? `上載失敗（HTTP ${res.status}）`);
+        return;
+      }
+      const r = data.receipt;
+      setUploadSuccess(
+        data.duplicate
+          ? `ℹ️ ${data.message ?? "相同內容嘅收據之前已經上載過"}（${RECEIPT_STATUS_LABEL[r.status] ?? r.status} · ${formatMoney(r.amount)}）。`
+          : `✅ ${data.message ?? "已上載收據"}，狀態：${RECEIPT_STATUS_LABEL[r.status] ?? r.status}${
+              r.invoiceDocNo ? "" : "（未配對學費單，請人手配對）"
+            }。`,
+      );
+      setUploadFile(null);
+      setUpAmount("");
+      setUpPayer("");
+      setUpPaymentDate(todayString());
+      setUpBankRef("");
+      setUpStudent("");
+      setUpInvoice("");
+      setUpReason("");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      await Promise.all([receiptsQ.refetch(), invoicesQ.refetch()]);
+    } catch (err) {
+      setUploadError(friendlyError(err));
+    } finally {
+      setUploading(false);
+    }
+  }
 
   async function onCreate(e: FormEvent) {
     e.preventDefault();
@@ -333,6 +468,105 @@ export function ReceiptsManager() {
 
   return (
     <div className="space-y-4">
+      <form onSubmit={onUpload} className={cardClass} data-testid="receipt-upload-form">
+        <h2 className="font-semibold text-slate-900">📤 上載收據相片／PDF</h2>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Field
+            label="🖼️ 收據檔案（JPG／PNG／WEBP／PDF，上限 8MB）*"
+            className="lg:col-span-2"
+            hint="上載後會自動比對學費單（單號／姓名＋金額），唔會自動入帳"
+          >
+            <input
+              ref={fileInputRef}
+              data-testid="receipt-upload-file"
+              type="file"
+              accept="image/jpeg,image/png,image/webp,application/pdf"
+              className={inputClass}
+              onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+            />
+          </Field>
+          <Field label="💰 金額（$）">
+            <input
+              className={inputClass}
+              inputMode="decimal"
+              value={upAmount}
+              onChange={(e) => setUpAmount(e.target.value)}
+              placeholder="例如：600"
+              data-testid="receipt-upload-amount"
+            />
+          </Field>
+          <Field label="👤 付款人">
+            <input
+              className={inputClass}
+              value={upPayer}
+              onChange={(e) => setUpPayer(e.target.value)}
+              placeholder="例如：陳太"
+              data-testid="receipt-upload-payer"
+            />
+          </Field>
+          <Field label="📅 付款日期">
+            <input
+              className={inputClass}
+              type="date"
+              value={upPaymentDate}
+              onChange={(e) => setUpPaymentDate(e.target.value)}
+            />
+          </Field>
+          <Field label="🔢 銀行參考編號">
+            <input
+              className={inputClass}
+              value={upBankRef}
+              onChange={(e) => setUpBankRef(e.target.value)}
+              placeholder="例如：FPS-20261230-001"
+            />
+          </Field>
+          <Field label="🎓 學生姓名">
+            <input
+              className={inputClass}
+              value={upStudent}
+              onChange={(e) => setUpStudent(e.target.value)}
+              placeholder="例如：陳小明"
+            />
+          </Field>
+          <Field label="🧾 對應學費單">
+            <select
+              className={inputClass}
+              value={upInvoice}
+              onChange={(e) => setUpInvoice(e.target.value)}
+              data-testid="receipt-upload-invoice"
+            >
+              <option value="">— 留空：自動配對 —</option>
+              {openInvoiceDocNos.map((docNo) => (
+                <option key={docNo} value={docNo}>
+                  {docNo}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="📝 備註／原因" className="lg:col-span-2">
+            <input
+              className={inputClass}
+              value={upReason}
+              onChange={(e) => setUpReason(e.target.value)}
+              placeholder="例如：轉數快入數收據"
+            />
+          </Field>
+        </div>
+        <ErrorNote message={uploadError} />
+        <SuccessNote message={uploadSuccess} />
+        <Button
+          type="submit"
+          variant="primary"
+          loading={uploading}
+          icon={<Icon name="folder" size={16} />}
+        >
+          📤 上載並自動配對
+        </Button>
+        <p className="text-[11px] text-slate-400">
+          相同檔案（SHA-256）重複上載會提示並重用現有紀錄；OCR 由 bot／人手填寫上面欄位提供。
+        </p>
+      </form>
+
       <form onSubmit={onCreate} className={cardClass}>
         <h2 className="font-semibold text-slate-900">➕ 登記收據（銀行入數／轉數快／現金）</h2>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

@@ -21,6 +21,7 @@ import {
   createExtraSession,
   createGuardian,
   createStudent,
+  createTuitionPaymentLink,
   createTuitionReceipt,
   createTutor,
   deleteClassSchedule,
@@ -49,6 +50,7 @@ import {
   listTuitionReceipts,
   listTutors,
   recordAttendance,
+  refundTuitionReceipt,
   rejectTuitionReceipt,
   removeScheduleException,
   reorderClasses,
@@ -68,6 +70,7 @@ import {
   updateStudent,
   updateTutor,
   upsertScheduleException,
+  voidTuitionInvoice,
 } from "@/server/services/education";
 
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "日期格式應為 YYYY-MM-DD");
@@ -80,6 +83,7 @@ const AMOUNT = z.union([z.string(), z.number()]);
 function mapError(e: unknown): never {
   if (e instanceof EducationError) {
     if (e.code === "NOT_FOUND") throw new TRPCError({ code: "NOT_FOUND", message: e.message });
+    if (e.code === "FORBIDDEN") throw new TRPCError({ code: "FORBIDDEN", message: e.message });
     if (e.code === "CONFLICT" || e.code === "INVALID_STATUS") {
       throw new TRPCError({ code: "CONFLICT", message: e.message });
     }
@@ -961,6 +965,22 @@ export const educationRouter = router({
           mapError(e);
         }
       }),
+    void: authed
+      .input(z.object({ invoiceId: z.string().min(1), reason: z.string().max(500).nullable().optional() }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await voidTuitionInvoice({
+            companyId,
+            userId: ctx.session.user.id,
+            invoiceId: input.invoiceId,
+            reason: input.reason ?? null,
+            ip: ctx.ip,
+          });
+        } catch (e) {
+          mapError(e);
+        }
+      }),
   }),
 
   receipt: router({
@@ -1049,6 +1069,45 @@ export const educationRouter = router({
             ip: ctx.ip,
           });
           return { receipt };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    refund: authed
+      .input(
+        z.object({
+          receiptId: z.string().min(1),
+          reason: z.string().max(500).nullable().optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await refundTuitionReceipt({
+            companyId,
+            userId: ctx.session.user.id,
+            receiptId: input.receiptId,
+            reason: input.reason ?? null,
+            ip: ctx.ip,
+          });
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+
+  payment: router({
+    createLink: authed
+      .input(z.object({ invoiceId: z.string().min(1) }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await createTuitionPaymentLink({
+            companyId,
+            userId: ctx.session.user.id,
+            invoiceId: input.invoiceId,
+            ip: ctx.ip,
+          });
         } catch (e) {
           mapError(e);
         }

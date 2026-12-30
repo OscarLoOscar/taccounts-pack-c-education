@@ -894,7 +894,9 @@ model TuitionInvoice {
   createdAt       DateTime             @default(now())
   updatedAt       DateTime             @updatedAt
 
-  @@unique([enrollmentId, period])
+  // 同一報讀 + 期別可以有多張學費單（舊單作廢 VOID 後可重新產生新單）；
+  // 「同時只有一張非 VOID」由應用層 generateTuitionInvoice 保證。
+  @@index([enrollmentId, period])
   @@index([companyId])
   @@index([companyId, period])
   @@map("tuition_invoices")
@@ -913,6 +915,8 @@ model TuitionReceipt {
   bankRef          String?
   sourceFilename   String?
   sourceSha256     String?
+  sourceMimeType   String?
+  sourceContent    Bytes?
   extractedJson    Json?
   matchMethod      String               @default("none")
   matchConfidence  Float                @default(0)

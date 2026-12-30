@@ -81,7 +81,7 @@ export const ATTENDANCE_LABEL: Record<string, string> = {
 export const INVOICE_STATUS_LABEL: Record<string, string> = {
   ISSUED: "📤 已發出",
   PAID: "✅ 已付清",
-  PARTIAL: "🟡 部分付款",
+  PARTIAL: "🟡 部分收款",
   VOID: "🚫 已作廢",
 };
 

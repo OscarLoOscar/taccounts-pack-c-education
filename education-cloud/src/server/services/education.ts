@@ -20,14 +20,17 @@ import { renderHtmlToPdf } from "@/server/pdf/render";
 import {
   createTradeDocument,
   issueTradeDocument,
+  voidTradeDocument,
   TradeDocumentError,
 } from "@/server/services/trade-documents";
+import { getStripe } from "@/server/stripe";
 
 export type EducationErrorCode =
   | "VALIDATION"
   | "NOT_FOUND"
   | "CONFLICT"
-  | "INVALID_STATUS";
+  | "INVALID_STATUS"
+  | "FORBIDDEN";
 
 export class EducationError extends Error {
   code: EducationErrorCode;
@@ -235,6 +238,7 @@ function mapTradeError(error: unknown): never {
   if (error instanceof EducationError) throw error;
   if (error instanceof TradeDocumentError) {
     if (error.code === "NOT_FOUND") throw new EducationError("NOT_FOUND", error.message);
+    if (error.code === "FORBIDDEN") throw new EducationError("FORBIDDEN", error.message);
     if (error.code === "CONFLICT") throw new EducationError("CONFLICT", error.message);
     if (error.code === "VALIDATION" || error.code === "ACCOUNT_NOT_FOUND") {
       throw new EducationError("VALIDATION", error.message);
@@ -2946,20 +2950,25 @@ const TUITION_INCLUDE = {
   student: true,
   enrollment: { include: { course: true, courseClass: true, party: true, guardian: true } },
   tradeDocument: { include: { lines: true, party: true } },
+  receipts: { where: { status: "CONFIRMED" }, select: { amount: true } },
 } as const;
 
 function formatTuitionInvoice(
   row: Prisma.TuitionInvoiceGetPayload<{ include: typeof TUITION_INCLUDE }>,
 ) {
   const doc = row.tradeDocument;
+  const paidAmount = row.receipts.reduce((sum, r) => sum.plus(r.amount), DECIMAL_ZERO);
+  const remainingAmount = row.total.minus(paidAmount);
   const overdueStatus =
-    doc?.status === "VOID"
+    row.status === "VOID" || doc?.status === "VOID"
       ? "VOID"
-      : doc?.status === "PAID"
+      : paidAmount.gt(0) && paidAmount.gte(row.total)
         ? "PAID"
-        : row.status === "PARTIAL"
+        : paidAmount.gt(0)
           ? "PARTIAL"
-          : "ISSUED";
+          : row.status === "PAID"
+            ? "PAID"
+            : "ISSUED";
   return {
     id: row.id,
     enrollmentId: row.enrollmentId,
@@ -2978,6 +2987,8 @@ function formatTuitionInvoice(
     subtotal: row.subtotal.toFixed(2),
     discount: row.discount.toFixed(2),
     total: row.total.toFixed(2),
+    paidAmount: paidAmount.toFixed(2),
+    remainingAmount: (remainingAmount.gt(0) ? remainingAmount : DECIMAL_ZERO).toFixed(2),
     status: overdueStatus,
     tradeDocumentId: row.tradeDocumentId,
     docNo: doc?.docNo ?? null,
@@ -3020,9 +3031,11 @@ export async function generateTuitionInvoice(input: GenerateTuitionInvoiceInput)
   if (enrollment.planType !== "PER_TERM" && !PERIOD_RE.test(period)) {
     throw new EducationError("VALIDATION", "period 格式應為 YYYY-MM");
   }
-  const existing = await prisma.tuitionInvoice.findUnique({
-    where: { enrollmentId_period: { enrollmentId: enrollment.id, period } },
+  // 已作廢（VOID）嘅舊單唔會阻礙重新產生；只有「非 VOID」嘅同學費單才視為已存在
+  const existing = await prisma.tuitionInvoice.findFirst({
+    where: { enrollmentId: enrollment.id, period, status: { not: "VOID" } },
     include: TUITION_INCLUDE,
+    orderBy: { createdAt: "desc" },
   });
   if (existing) {
     return { created: false, tuitionInvoice: formatTuitionInvoice(existing) };
@@ -3156,6 +3169,8 @@ export type CreateTuitionReceiptInput = {
   rawText?: string | null;
   sourceFilename?: string | null;
   sourceSha256?: string | null;
+  sourceMimeType?: string | null;
+  sourceContent?: Uint8Array | Buffer | null;
   extractedJson?: unknown;
   ip?: string | null;
 };
@@ -3234,11 +3249,12 @@ function scoreTuitionMatch(
   return { invoice, score: Math.min(1, Math.round(score * 100) / 100), reasons };
 }
 
-function formatReceipt(
-  row: Prisma.TuitionReceiptGetPayload<{
-    include: { student: true; guardian: true; tuitionInvoice: { include: typeof TUITION_INCLUDE }; tradeDocument: true };
-  }>,
-) {
+type ReceiptRow = Prisma.TuitionReceiptGetPayload<{
+  include: { student: true; guardian: true; tuitionInvoice: { include: typeof TUITION_INCLUDE }; tradeDocument: true };
+}>;
+
+function formatReceipt(row: ReceiptRow) {
+  const hasSourceFile = row.sourceContent != null;
   return {
     id: row.id,
     status: row.status,
@@ -3255,6 +3271,8 @@ function formatReceipt(
     matchConfidence: row.matchConfidence,
     sourceFilename: row.sourceFilename,
     sourceSha256: row.sourceSha256,
+    sourceMimeType: row.sourceMimeType ?? null,
+    hasSourceFile,
     extractedJson: row.extractedJson ?? null,
     tradeDocumentId: row.tradeDocumentId,
     receiptDocNo: row.tradeDocument?.docNo ?? null,
@@ -3324,8 +3342,11 @@ export async function createTuitionReceipt(input: CreateTuitionReceiptInput) {
       confidence = best.score;
     }
   }
-  const status =
-    matched && (method === "invoice_number" || confidence >= 0.8) ? "PENDING" : "NEEDS_REVIEW";
+  const status = amount.lte(0)
+    ? "NEEDS_REVIEW"
+    : matched && (method === "invoice_number" || confidence >= 0.8)
+      ? "PENDING"
+      : "NEEDS_REVIEW";
   const created = await prisma.tuitionReceipt.create({
     data: {
       companyId: input.companyId,
@@ -3339,6 +3360,8 @@ export async function createTuitionReceipt(input: CreateTuitionReceiptInput) {
       bankRef: input.bankRef ?? null,
       sourceFilename: input.sourceFilename ?? null,
       sourceSha256: input.sourceSha256 ?? null,
+      sourceMimeType: input.sourceMimeType ?? null,
+      sourceContent: input.sourceContent ? new Uint8Array(input.sourceContent) : null,
       extractedJson: (input.extractedJson ?? null) as Prisma.InputJsonValue,
       matchMethod: method,
       matchConfidence: confidence,
@@ -3360,6 +3383,8 @@ export async function createTuitionReceipt(input: CreateTuitionReceiptInput) {
         invoiceDocNo: matched?.tradeDocument?.docNo ?? null,
         amount: amount.toFixed(2),
         source: input.sourceFilename ?? null,
+        sourceSha256: input.sourceSha256 ?? null,
+        hasSourceFile: Boolean(input.sourceContent),
       },
       ip: input.ip ?? null,
     },
@@ -3377,6 +3402,28 @@ export async function listTuitionReceipts(
     orderBy: { createdAt: "desc" },
   });
   return rows.map(formatReceipt);
+}
+
+/** 讀取收據原圖／原檔 bytes（租戶隔離） */
+export async function getTuitionReceiptFile(input: { companyId: string; receiptId: string }) {
+  const row = await prisma.tuitionReceipt.findFirst({
+    where: { id: input.receiptId, companyId: input.companyId },
+    select: {
+      id: true,
+      companyId: true,
+      sourceFilename: true,
+      sourceMimeType: true,
+      sourceContent: true,
+    },
+  });
+  if (!row) throw new EducationError("NOT_FOUND", "找不到收據");
+  if (!row.sourceContent) throw new EducationError("NOT_FOUND", "呢張收據冇上載原檔");
+  return {
+    id: row.id,
+    filename: row.sourceFilename ?? `${row.id}.bin`,
+    mimeType: row.sourceMimeType ?? "application/octet-stream",
+    content: Buffer.from(row.sourceContent),
+  };
 }
 
 export async function attachTuitionReceiptInvoice(input: {
@@ -3399,6 +3446,9 @@ export async function attachTuitionReceiptInvoice(input: {
   });
   if (!invoice || !invoice.tradeDocument) {
     throw new EducationError("NOT_FOUND", `找不到學費單：${input.invoiceDocNo}`);
+  }
+  if (invoice.status === "VOID" || invoice.tradeDocument.status === "VOID") {
+    throw new EducationError("INVALID_STATUS", "學費單已作廢，不可配對收據");
   }
   const updated = await prisma.tuitionReceipt.update({
     where: { id: receipt.id },
@@ -3459,8 +3509,26 @@ export async function confirmTuitionReceipt(input: {
   if (receipt.amount.lte(0)) {
     throw new EducationError("VALIDATION", "收據金額必須大於 0");
   }
-  if (receipt.amount.gt(invoice.total)) {
-    throw new EducationError("VALIDATION", "收據金額超過學費單總額");
+  // 累計已收（其他已確認收據）→ 計算尚欠餘額；唔可以超額收款
+  const confirmedAgg = await prisma.tuitionReceipt.aggregate({
+    where: {
+      companyId: input.companyId,
+      tuitionInvoiceId: invoice.id,
+      status: "CONFIRMED",
+      id: { not: receipt.id },
+    },
+    _sum: { amount: true },
+  });
+  const alreadyPaid = confirmedAgg._sum.amount ?? DECIMAL_ZERO;
+  const remaining = invoice.total.minus(alreadyPaid);
+  if (remaining.lte(0)) {
+    throw new EducationError("INVALID_STATUS", "學費單已收足，不可再確認收據");
+  }
+  if (receipt.amount.gt(remaining)) {
+    throw new EducationError(
+      "VALIDATION",
+      `收據金額超過學費單尚欠餘額（尚欠 $${remaining.toFixed(2)}）`,
+    );
   }
   const paymentDate = receipt.paymentDate ?? new Date();
   const issueDate = paymentDate.toISOString().slice(0, 10);
@@ -3492,12 +3560,20 @@ export async function confirmTuitionReceipt(input: {
       applyToDocumentId: doc.id,
       ip: input.ip ?? null,
     });
-    const paidInFull = receipt.amount.gte(invoice.total) || issued.document.status === "PAID";
+    // 累計已收 >= 總額 → PAID；否則 PARTIAL
+    const paidInFull = alreadyPaid.plus(receipt.amount).gte(invoice.total);
     const updated = await prisma.$transaction(async (tx) => {
       await tx.tuitionInvoice.update({
         where: { id: invoice.id },
         data: { status: paidInFull ? "PAID" : "PARTIAL" },
       });
+      // 分期累計到足額時，issueTradeDocument 只比較單張收據金額，唔會自動轉 PAID；呢度補上
+      if (paidInFull) {
+        await tx.tradeDocument.updateMany({
+          where: { id: doc.id, status: { not: "VOID" } },
+          data: { status: "PAID" },
+        });
+      }
       const row = await tx.tuitionReceipt.update({
         where: { id: receipt.id },
         data: {
@@ -3518,6 +3594,9 @@ export async function confirmTuitionReceipt(input: {
             invoiceDocNo: doc.docNo,
             receiptDocNo: issued.document.docNo,
             amount: receipt.amount.toFixed(2),
+            invoiceStatus: paidInFull ? "PAID" : "PARTIAL",
+            alreadyPaid: alreadyPaid.toFixed(2),
+            remainingAfter: invoice.total.minus(alreadyPaid).minus(receipt.amount).toFixed(2),
             journalEntryId: issued.journalEntryId,
             journalEntryNo: issued.journalEntryNo,
             pdfSha256: issued.sha256,
@@ -3569,6 +3648,322 @@ export async function rejectTuitionReceipt(input: {
     },
   });
   return formatReceipt(updated);
+}
+
+// ============================================================
+// finance: void invoice / refund receipt / payment link
+// ============================================================
+
+/** 由已確認收據累計金額重新計算學費單狀態（ISSUED / PARTIAL / PAID） */
+async function computeInvoiceStatusFromReceipts(
+  companyId: string,
+  invoiceId: string,
+  total: Prisma.Decimal,
+  excludeReceiptId?: string,
+) {
+  const agg = await prisma.tuitionReceipt.aggregate({
+    where: {
+      companyId,
+      tuitionInvoiceId: invoiceId,
+      status: "CONFIRMED",
+      ...(excludeReceiptId ? { id: { not: excludeReceiptId } } : {}),
+    },
+    _sum: { amount: true },
+  });
+  const paid = agg._sum.amount ?? DECIMAL_ZERO;
+  const status: "ISSUED" | "PARTIAL" | "PAID" =
+    paid.lte(0) ? "ISSUED" : paid.gte(total) ? "PAID" : "PARTIAL";
+  return { paid, status };
+}
+
+/**
+ * 作廢學費單：
+ *  - 只限冇「已確認入帳」收據嘅學費單（有就先退款／沖銷收據）
+ *  - 一併作廢連結 TradeDocument（voidTradeDocument → voidEntry 反向回沖快照，hash 鏈不變）
+ *  - 作廢後可以為同一報讀 + 期別重新產生新學費單（generateTuitionInvoice 只擋非 VOID）
+ */
+export async function voidTuitionInvoice(input: {
+  companyId: string;
+  userId: string;
+  invoiceId: string;
+  reason?: string | null;
+  ip?: string | null;
+}) {
+  const invoice = await prisma.tuitionInvoice.findFirst({
+    where: { id: input.invoiceId, companyId: input.companyId },
+    include: TUITION_INCLUDE,
+  });
+  if (!invoice) throw new EducationError("NOT_FOUND", "找不到學費單");
+  const doc = invoice.tradeDocument;
+  if (invoice.status === "VOID" || doc?.status === "VOID") {
+    throw new EducationError("INVALID_STATUS", "呢張學費單已經作廢");
+  }
+  const confirmedCount = await prisma.tuitionReceipt.count({
+    where: { companyId: input.companyId, tuitionInvoiceId: invoice.id, status: "CONFIRMED" },
+  });
+  if (confirmedCount > 0) {
+    throw new EducationError(
+      "INVALID_STATUS",
+      "呢張學費單已有已確認入帳嘅收據，請先「退款（沖銷收據）」再作廢",
+    );
+  }
+  let voidedDocument = false;
+  if (doc) {
+    try {
+      const res = await voidTradeDocument({
+        companyId: input.companyId,
+        userId: input.userId,
+        documentId: doc.id,
+        ip: input.ip ?? null,
+      });
+      voidedDocument = !res.alreadyVoid;
+    } catch (error) {
+      mapTradeError(error);
+    }
+  }
+  const updated = await prisma.tuitionInvoice.update({
+    where: { id: invoice.id },
+    data: { status: "VOID" },
+    include: TUITION_INCLUDE,
+  });
+  await prisma.auditLog.create({
+    data: {
+      companyId: input.companyId,
+      userId: input.userId,
+      action: "EDUCATION_TUITION_VOID",
+      entity: "TuitionInvoice",
+      entityId: invoice.id,
+      details: {
+        docNo: doc?.docNo ?? null,
+        period: invoice.period,
+        studentName: invoice.student.name,
+        total: invoice.total.toFixed(2),
+        previousStatus: invoice.status,
+        reason: input.reason ?? null,
+        voidedTradeDocumentId: doc?.id ?? null,
+        voidedJournalEntryId: doc?.journalEntryId ?? null,
+      },
+      ip: input.ip ?? null,
+    },
+  });
+  return { tuitionInvoice: formatTuitionInvoice(updated), voidedTradeDocument: voidedDocument };
+}
+
+/**
+ * 退款／沖銷已確認收據：
+ *  - 只限 CONFIRMED 收據
+ *  - voidTradeDocument 作廢收據文件（voidEntry 反向回沖，hash 鏈不變）
+ *  - 收據狀態 → REJECTED（保留金額紀錄；退款原因寫入 extractedJson.refund + audit log）
+ *  - 重新計算學費單狀態（ISSUED / PARTIAL / PAID）及發票文件狀態標記
+ */
+export async function refundTuitionReceipt(input: {
+  companyId: string;
+  userId: string;
+  receiptId: string;
+  reason?: string | null;
+  ip?: string | null;
+}) {
+  const receipt = await prisma.tuitionReceipt.findFirst({
+    where: { id: input.receiptId, companyId: input.companyId },
+    include: RECEIPT_INCLUDE,
+  });
+  if (!receipt) throw new EducationError("NOT_FOUND", "找不到收據");
+  if (receipt.status !== "CONFIRMED") {
+    throw new EducationError("INVALID_STATUS", "只有已確認入帳嘅收據可以退款（沖銷）");
+  }
+  if (!receipt.tradeDocumentId || !receipt.tradeDocument) {
+    throw new EducationError("INVALID_STATUS", "收據未建立收據文件，無法退款（沖銷）");
+  }
+  const receiptDoc = receipt.tradeDocument;
+  const receiptDocId = receipt.tradeDocumentId;
+  const invoice = receipt.tuitionInvoice;
+  const invoiceDoc = invoice?.tradeDocument ?? null;
+  let voidedDocument = false;
+  if (receiptDoc.status !== "VOID") {
+    try {
+      const res = await voidTradeDocument({
+        companyId: input.companyId,
+        userId: input.userId,
+        documentId: receiptDocId,
+        ip: input.ip ?? null,
+      });
+      voidedDocument = !res.alreadyVoid;
+    } catch (error) {
+      mapTradeError(error);
+    }
+  }
+  const { paid, status: invoiceStatus } = invoice
+    ? await computeInvoiceStatusFromReceipts(
+        input.companyId,
+        invoice.id,
+        invoice.total,
+        receipt.id,
+      )
+    : { paid: DECIMAL_ZERO, status: "ISSUED" as const };
+  const refundInfo = {
+    refundedAt: new Date().toISOString(),
+    refundedBy: input.userId,
+    reason: input.reason ?? null,
+    receiptDocNo: receiptDoc.docNo,
+    receiptDocStatus: "VOID",
+    voidedJournalEntryId: receiptDoc.journalEntryId,
+  };
+  const prevExtracted = receipt.extractedJson;
+  const mergedExtracted: Prisma.InputJsonValue =
+    prevExtracted && typeof prevExtracted === "object" && !Array.isArray(prevExtracted)
+      ? ({ ...(prevExtracted as Record<string, unknown>), refund: refundInfo } as Prisma.InputJsonValue)
+      : prevExtracted == null
+        ? ({ refund: refundInfo } as Prisma.InputJsonValue)
+        : ({ original: prevExtracted, refund: refundInfo } as Prisma.InputJsonValue);
+  const updated = await prisma.$transaction(async (tx) => {
+    if (invoice) {
+      await tx.tuitionInvoice.update({
+        where: { id: invoice.id },
+        data: { status: invoiceStatus },
+      });
+      // 發票文件狀態標記同步（PAID → ISSUED；分錄本身已由 voidEntry 反向回沖）
+      if (invoiceDoc && invoiceDoc.status !== "VOID") {
+        const nextDocStatus = invoiceStatus === "PAID" ? "PAID" : "ISSUED";
+        if (invoiceDoc.status !== nextDocStatus) {
+          await tx.tradeDocument.updateMany({
+            where: { id: invoiceDoc.id, status: { not: "VOID" } },
+            data: { status: nextDocStatus },
+          });
+        }
+      }
+    }
+    const row = await tx.tuitionReceipt.update({
+      where: { id: receipt.id },
+      data: { status: "REJECTED", extractedJson: mergedExtracted },
+      include: RECEIPT_INCLUDE,
+    });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_RECEIPT_REFUND",
+        entity: "TuitionReceipt",
+        entityId: receipt.id,
+        details: {
+          invoiceDocNo: invoiceDoc?.docNo ?? null,
+          receiptDocNo: receiptDoc.docNo,
+          amount: receipt.amount.toFixed(2),
+          reason: input.reason ?? null,
+          voidedTradeDocumentId: receiptDocId,
+          voidedJournalEntryId: receiptDoc.journalEntryId,
+          invoiceStatusAfter: invoiceStatus,
+          invoicePaidAfter: paid.toFixed(2),
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return row;
+  });
+  return {
+    receipt: formatReceipt(updated),
+    invoiceStatus,
+    voidedTradeDocument: voidedDocument,
+  };
+}
+
+/**
+ * 產生 Stripe 付款連結（剩餘未付金額，HKD）。
+ * 未設定 STRIPE_SECRET_KEY 時回傳友善錯誤，提示用轉數快／銀行入數後上載收據。
+ */
+export async function createTuitionPaymentLink(input: {
+  companyId: string;
+  userId: string;
+  invoiceId: string;
+  ip?: string | null;
+}) {
+  const invoice = await prisma.tuitionInvoice.findFirst({
+    where: { id: input.invoiceId, companyId: input.companyId },
+    include: TUITION_INCLUDE,
+  });
+  if (!invoice) throw new EducationError("NOT_FOUND", "找不到學費單");
+  if (invoice.status === "VOID" || invoice.tradeDocument?.status === "VOID") {
+    throw new EducationError("INVALID_STATUS", "學費單已作廢，無法產生付款連結");
+  }
+  const { paid } = await computeInvoiceStatusFromReceipts(
+    input.companyId,
+    invoice.id,
+    invoice.total,
+  );
+  const remaining = invoice.total.minus(paid);
+  if (remaining.lte(0)) {
+    throw new EducationError("INVALID_STATUS", "學費單已付清，毋須產生付款連結");
+  }
+  const stripe = getStripe();
+  if (!stripe) {
+    throw new EducationError(
+      "VALIDATION",
+      "未設定 Stripe 付款（STRIPE_SECRET_KEY），請用轉數快／銀行入數後上載收據",
+    );
+  }
+  const docNo = invoice.tradeDocument?.docNo ?? invoice.id;
+  const baseUrl = (process.env.APP_URL || process.env.AUTH_URL || "http://localhost:3000").replace(
+    /\/+$/,
+    "",
+  );
+  const amountCents = Math.round(Number(remaining.toFixed(2)) * 100);
+  const metadata = {
+    companyId: input.companyId,
+    tuitionInvoiceId: invoice.id,
+    invoiceDocNo: docNo,
+  };
+  let session: { id: string; url: string | null };
+  try {
+    session = await stripe.checkout.sessions.create({
+      mode: "payment",
+      line_items: [
+        {
+          quantity: 1,
+          price_data: {
+            currency: "hkd",
+            unit_amount: amountCents,
+            product_data: {
+              name: `學費單 ${docNo} — ${invoice.student.name}`,
+              description: `${invoice.period} 學費（尚欠 $${remaining.toFixed(2)}）`,
+            },
+          },
+        },
+      ],
+      success_url: `${baseUrl}/dashboard/tuition?paid=1`,
+      cancel_url: `${baseUrl}/dashboard/tuition`,
+      client_reference_id: invoice.id,
+      metadata,
+      payment_intent_data: { metadata },
+    });
+  } catch (error) {
+    console.error("[education] create payment link failed:", error);
+    throw new EducationError("VALIDATION", "建立 Stripe 付款連結失敗，請檢查 Stripe 設定或稍後再試");
+  }
+  if (!session.url) {
+    throw new EducationError("VALIDATION", "Stripe 未回傳付款連結");
+  }
+  await prisma.auditLog.create({
+    data: {
+      companyId: input.companyId,
+      userId: input.userId,
+      action: "EDUCATION_PAYMENT_LINK",
+      entity: "TuitionInvoice",
+      entityId: invoice.id,
+      details: {
+        docNo,
+        amount: remaining.toFixed(2),
+        stripeSessionId: session.id,
+        url: session.url,
+      },
+      ip: input.ip ?? null,
+    },
+  });
+  return {
+    url: session.url,
+    sessionId: session.id,
+    amount: remaining.toFixed(2),
+    invoiceId: invoice.id,
+    invoiceDocNo: docNo,
+  };
 }
 
 // ============================================================
