@@ -58,6 +58,7 @@ type ScheduleExceptionItem = {
   newDate: string | Date | null;
   newStartTime: string | null;
   newEndTime: string | null;
+  note: string | null;
 };
 
 type ExtraSessionItem = {
@@ -66,6 +67,7 @@ type ExtraSessionItem = {
   date: string | Date;
   startTime: string;
   endTime: string;
+  note: string | null;
 };
 
 /** 月曆上一節堂：循環堂（某日）／循環堂例外（搬咗／改時間）／單日落堂 */
@@ -85,6 +87,7 @@ type Occurrence = {
   weekday: number;
   startTime: string;
   endTime: string;
+  note: string | null;
   cls: LessonClass;
 };
 
@@ -104,6 +107,7 @@ type PanelState =
       date: Date;
       startTime: string;
       endTime: string;
+      note: string;
     }
   | {
       mode: "create";
@@ -111,6 +115,7 @@ type PanelState =
       classId: string;
       startTime: string;
       endTime: string;
+      note: string;
     };
 
 type ClipboardLesson = {
@@ -371,6 +376,7 @@ export function TimetableView() {
             weekday,
             startTime: s.startTime,
             endTime: s.endTime,
+            note: null,
             cls,
           });
         }
@@ -392,6 +398,7 @@ export function TimetableView() {
           weekday,
           startTime: ex.newStartTime ?? info.schedule.startTime,
           endTime: ex.newEndTime ?? info.schedule.endTime,
+          note: ex.note ?? null,
           cls: info.cls,
         });
       }
@@ -411,6 +418,7 @@ export function TimetableView() {
           weekday,
           startTime: extra.startTime,
           endTime: extra.endTime,
+          note: extra.note ?? null,
           cls,
         });
       }
@@ -498,6 +506,7 @@ export function TimetableView() {
       date: parseDateKey(occ.dateKey) ?? new Date(),
       startTime: occ.startTime,
       endTime: occ.endTime,
+      note: occ.note ?? "",
     });
   }
 
@@ -516,6 +525,7 @@ export function TimetableView() {
       classId: activeClasses[0].id,
       startTime: "16:00",
       endTime: "17:00",
+      note: "",
     });
   }
 
@@ -543,6 +553,7 @@ export function TimetableView() {
     const targetDate = startOfDay(panel.date);
     const targetKey = dateKey(targetDate);
     const targetWeekday = targetDate.getDay();
+    const note = panel.note.trim() ? panel.note.trim() : null;
     setSaving(true);
     setNotice({ kind: "busy", text: "⏳ 儲存中…" });
     try {
@@ -555,6 +566,7 @@ export function TimetableView() {
             newDate: targetKey,
             newStartTime: startTime,
             newEndTime: endTime,
+            note,
           });
         } else if (occ.kind === "exception") {
           await updateExceptionMut.mutateAsync({
@@ -562,6 +574,7 @@ export function TimetableView() {
             newDate: targetKey,
             newStartTime: startTime,
             newEndTime: endTime,
+            note,
           });
         } else {
           await updateExtraMut.mutateAsync({
@@ -569,6 +582,7 @@ export function TimetableView() {
             date: targetKey,
             startTime,
             endTime,
+            note,
           });
         }
         await refreshClassList();
@@ -582,6 +596,7 @@ export function TimetableView() {
           date: targetKey,
           startTime,
           endTime,
+          note,
         });
         await refreshClassList();
         setNotice({
@@ -689,6 +704,7 @@ export function TimetableView() {
           newDate: targetKey,
           newStartTime: occ.startTime,
           newEndTime: occ.endTime,
+          note: occ.note,
         });
       } else if (occ.kind === "exception") {
         await updateExceptionMut.mutateAsync({
@@ -696,6 +712,7 @@ export function TimetableView() {
           newDate: targetKey,
           newStartTime: occ.startTime,
           newEndTime: occ.endTime,
+          note: occ.note,
         });
       } else {
         await updateExtraMut.mutateAsync({
@@ -703,6 +720,7 @@ export function TimetableView() {
           date: targetKey,
           startTime: occ.startTime,
           endTime: occ.endTime,
+          note: occ.note,
         });
       }
       await refreshClassList();
@@ -1150,7 +1168,7 @@ export function TimetableView() {
                                   onPointerDown={(ev) => beginDrag(ev, occ)}
                                   onClick={(ev) => ev.stopPropagation()}
                                   onKeyDown={(ev) => handleChipKeyDown(ev, occ)}
-                                  title={`${occ.cls.course.name}／${occ.cls.name}・${tutorName}・${occ.startTime}–${occ.endTime}（撳一下改時間／複製，拖去另一日只影響嗰日）`}
+                                  title={`${occ.cls.course.name}／${occ.cls.name}・${tutorName}・${occ.startTime}–${occ.endTime}${occ.note ? `・📝 ${occ.note}` : ""}（撳一下改時間／複製，拖去另一日只影響嗰日；想改每週循環時間請去「課程同班別」頁撳 🗓️ 每週時間）`}
                                   className={`w-full cursor-grab touch-none select-none rounded border border-l-2 border-slate-200 bg-white px-1.5 py-1 text-left text-[11px] leading-tight shadow-sm active:cursor-grabbing ${style.accent} ${
                                     isDragging ? "opacity-30" : ""
                                   }`}
@@ -1159,12 +1177,30 @@ export function TimetableView() {
                                     <span className="truncate font-mono text-[10px] font-medium text-slate-600">
                                       ⏰ {slotLabel(occ)}
                                     </span>
+                                    {occ.note && (
+                                      <span
+                                        data-testid="lesson-note-indicator"
+                                        className="shrink-0 text-[10px]"
+                                        title={`📝 備註：${occ.note}`}
+                                      >
+                                        📝
+                                      </span>
+                                    )}
                                     {kindBadge && (
                                       <span className="ml-auto shrink-0 rounded bg-slate-100 px-1 text-[9px] font-medium text-slate-500">
                                         {kindBadge}
                                       </span>
                                     )}
                                   </div>
+                                  {occ.note && (
+                                    <div
+                                      data-testid="lesson-note-line"
+                                      className="truncate text-[10px] text-amber-700"
+                                      title={occ.note}
+                                    >
+                                      📝 {occ.note}
+                                    </div>
+                                  )}
                                   <div className="truncate font-medium text-slate-900">
                                     📚 {occ.cls.course.name}
                                   </div>
@@ -1331,6 +1367,22 @@ export function TimetableView() {
               />
             </label>
           </div>
+
+          <label
+            className="block space-y-1"
+            title="呢度只改呢一日；想改每週循環時間，去「課程同班別」頁撳 🗓️ 每週時間"
+          >
+            <span className="text-xs font-medium text-slate-600">📝 備註（選填）</span>
+            <input
+              type="text"
+              data-testid="panel-note"
+              value={panel.note}
+              onChange={(e) => setPanel({ ...panel, note: e.target.value })}
+              placeholder="例如：改去禮堂、帶用具"
+              maxLength={200}
+              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
+            />
+          </label>
 
           {panelError && (
             <div

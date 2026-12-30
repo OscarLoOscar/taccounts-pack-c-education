@@ -106,6 +106,37 @@ export const RECEIPT_STATUS_CLASS: Record<string, string> = {
   REJECTED: "border-slate-200 bg-slate-100 text-slate-500",
 };
 
+export const STUDENT_STATUS_LABEL: Record<string, string> = {
+  active: "🟢 在讀",
+  inactive: "⏸️ 停用",
+  graduated: "🎓 已畢業",
+};
+
+export const STUDENT_STATUS_CLASS: Record<string, string> = {
+  active: "border-green-200 bg-green-50 text-green-700",
+  inactive: "border-slate-200 bg-slate-100 text-slate-500",
+  graduated: "border-indigo-200 bg-indigo-50 text-indigo-700",
+};
+
+export const ACTIVE_STATUS_LABEL: Record<string, string> = {
+  active: "🟢 生效中",
+  inactive: "⏸️ 已停用",
+};
+
+export const ACTIVE_STATUS_CLASS: Record<string, string> = {
+  active: "border-green-200 bg-green-50 text-green-700",
+  inactive: "border-slate-200 bg-slate-100 text-slate-500",
+};
+
+export function activeStatusLabel(status: string | null | undefined): string {
+  if (!status) return ACTIVE_STATUS_LABEL.active;
+  return ACTIVE_STATUS_LABEL[status] ?? status;
+}
+
+export function activeStatusClass(status: string | null | undefined): string {
+  return ACTIVE_STATUS_CLASS[status ?? "active"] ?? ACTIVE_STATUS_CLASS.inactive;
+}
+
 export const ENROLLMENT_STATUS_LABEL: Record<string, string> = {
   ACTIVE: "🟢 生效中",
   PAUSED: "⏸️ 暫停",

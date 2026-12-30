@@ -248,6 +248,21 @@ function mapTradeError(error: unknown): never {
 // students / guardians / tutors
 // ============================================================
 
+export const STUDENT_STATUSES = ["active", "inactive", "graduated"] as const;
+export const ACTIVE_INACTIVE_STATUSES = ["active", "inactive"] as const;
+
+function assertStatus(
+  value: string | null | undefined,
+  allowed: readonly string[],
+  field: string,
+): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!allowed.includes(value)) {
+    throw new EducationError("VALIDATION", `${field} 只可以係：${allowed.join(" / ")}`);
+  }
+  return value;
+}
+
 export type CreateStudentInput = {
   companyId: string;
   userId: string;
@@ -258,6 +273,7 @@ export type CreateStudentInput = {
   phone?: string | null;
   email?: string | null;
   notes?: string | null;
+  status?: string | null;
   guardian?: {
     name: string;
     phone?: string | null;
@@ -272,6 +288,7 @@ export async function createStudent(input: CreateStudentInput) {
   const name = input.name.trim();
   if (!name) throw new EducationError("VALIDATION", "學生姓名必填");
   const dob = input.dateOfBirth ? parseDate(input.dateOfBirth, "dateOfBirth") : null;
+  const status = assertStatus(input.status ?? undefined, STUDENT_STATUSES, "status") ?? "active";
   const student = await prisma.$transaction(async (tx) => {
     const studentNo = await nextSequenceCode(input.companyId, "student", "STU", 4);
     const created = await tx.student.create({
@@ -285,6 +302,7 @@ export async function createStudent(input: CreateStudentInput) {
         phone: input.phone?.trim() || null,
         email: input.email?.trim() || null,
         notes: input.notes ?? null,
+        status,
       },
     });
     if (input.guardian?.name?.trim()) {
@@ -359,12 +377,390 @@ export async function listStudents(companyId: string, options: { status?: string
     where: { companyId, ...(options.status ? { status: options.status } : {}) },
     include: {
       guardians: {
-        where: { isPrimary: true },
         include: { guardian: true },
+        orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
       },
     },
     orderBy: { studentNo: "asc" },
   });
+}
+
+export type UpdateStudentInput = {
+  companyId: string;
+  userId: string;
+  id: string;
+  name?: string;
+  nameEn?: string | null;
+  dateOfBirth?: string | null;
+  school?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  notes?: string | null;
+  status?: string;
+  ip?: string | null;
+};
+
+export async function updateStudent(input: UpdateStudentInput) {
+  const existing = await prisma.student.findFirst({
+    where: { id: input.id, companyId: input.companyId },
+  });
+  if (!existing) throw new EducationError("NOT_FOUND", "找不到學生");
+  const data: Prisma.StudentUpdateInput = {};
+  if (input.name !== undefined) {
+    const name = input.name.trim();
+    if (!name) throw new EducationError("VALIDATION", "學生姓名必填");
+    data.name = name;
+  }
+  if (input.nameEn !== undefined) data.nameEn = input.nameEn?.trim() || null;
+  if (input.dateOfBirth !== undefined) {
+    data.dateOfBirth = input.dateOfBirth ? parseDate(input.dateOfBirth, "dateOfBirth") : null;
+  }
+  if (input.school !== undefined) data.school = input.school?.trim() || null;
+  if (input.phone !== undefined) data.phone = input.phone?.trim() || null;
+  if (input.email !== undefined) data.email = input.email?.trim() || null;
+  if (input.notes !== undefined) data.notes = input.notes ?? null;
+  if (input.status !== undefined) {
+    data.status = assertStatus(input.status, STUDENT_STATUSES, "status");
+  }
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.student.update({ where: { id: existing.id }, data });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_STUDENT_UPDATE",
+        entity: "Student",
+        entityId: row.id,
+        details: {
+          studentNo: row.studentNo,
+          from: {
+            name: existing.name,
+            nameEn: existing.nameEn,
+            dateOfBirth: formatDate(existing.dateOfBirth),
+            status: existing.status,
+          },
+          to: {
+            name: row.name,
+            nameEn: row.nameEn,
+            dateOfBirth: formatDate(row.dateOfBirth),
+            status: row.status,
+          },
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return row;
+  });
+  return updated;
+}
+
+export async function deleteStudent(input: {
+  companyId: string;
+  userId: string;
+  id: string;
+  ip?: string | null;
+}) {
+  const existing = await prisma.student.findFirst({
+    where: { id: input.id, companyId: input.companyId },
+    include: { _count: { select: { enrollments: true } } },
+  });
+  if (!existing) throw new EducationError("NOT_FOUND", "找不到學生");
+  if (existing._count.enrollments > 0) {
+    throw new EducationError(
+      "CONFLICT",
+      `唔可以刪除：仲有 ${existing._count.enrollments} 條報讀紀錄，請先刪除報讀紀錄或將學生狀態設為 inactive`,
+    );
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.student.delete({ where: { id: existing.id } });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_STUDENT_DELETE",
+        entity: "Student",
+        entityId: existing.id,
+        details: { studentNo: existing.studentNo, name: existing.name },
+        ip: input.ip ?? null,
+      },
+    });
+  });
+  return { id: existing.id };
+}
+
+// ---------- guardians ----------
+
+export async function listGuardians(companyId: string) {
+  return prisma.guardian.findMany({
+    where: { companyId },
+    include: {
+      students: {
+        include: { student: { select: { id: true, studentNo: true, name: true } } },
+      },
+    },
+    orderBy: [{ name: "asc" }, { createdAt: "asc" }],
+  });
+}
+
+export type CreateGuardianInput = {
+  companyId: string;
+  userId: string;
+  name: string;
+  phone?: string | null;
+  whatsappPhone?: string | null;
+  email?: string | null;
+  relationship?: string | null;
+  notes?: string | null;
+  studentId?: string | null;
+  isPrimary?: boolean;
+  ip?: string | null;
+};
+
+export async function createGuardian(input: CreateGuardianInput) {
+  const name = input.name.trim();
+  if (!name) throw new EducationError("VALIDATION", "家長姓名必填");
+  const whatsapp = input.whatsappPhone?.trim() || input.phone?.trim() || null;
+  const guardian = await prisma.$transaction(async (tx) => {
+    if (input.studentId) {
+      const student = await tx.student.findFirst({
+        where: { id: input.studentId, companyId: input.companyId },
+        select: { id: true },
+      });
+      if (!student) throw new EducationError("NOT_FOUND", "找不到學生");
+    }
+    const created = await tx.guardian.create({
+      data: {
+        companyId: input.companyId,
+        name,
+        phone: input.phone?.trim() || null,
+        whatsappPhone: whatsapp,
+        email: input.email?.trim() || null,
+        relationship: input.relationship?.trim() || null,
+        notes: input.notes?.trim() || null,
+      },
+    });
+    const externalId = `edu-guardian:${created.id}`;
+    const party = await tx.party.upsert({
+      where: { companyId_externalId: { companyId: input.companyId, externalId } },
+      update: { name: created.name, ...(whatsapp ? { phone: whatsapp } : {}) },
+      create: {
+        companyId: input.companyId,
+        externalId,
+        name: created.name,
+        type: "customer",
+        phone: whatsapp,
+        email: created.email,
+      },
+    });
+    const withParty = await tx.guardian.update({
+      where: { id: created.id },
+      data: { partyId: party.id },
+    });
+    if (input.studentId) {
+      if (input.isPrimary) {
+        await tx.studentGuardian.updateMany({
+          where: { studentId: input.studentId, companyId: input.companyId },
+          data: { isPrimary: false },
+        });
+      }
+      await tx.studentGuardian.create({
+        data: {
+          companyId: input.companyId,
+          studentId: input.studentId,
+          guardianId: created.id,
+          relationship: created.relationship,
+          isPrimary: input.isPrimary === true,
+        },
+      });
+    }
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_GUARDIAN_CREATE",
+        entity: "Guardian",
+        entityId: created.id,
+        details: { name, studentId: input.studentId ?? null, isPrimary: input.isPrimary === true },
+        ip: input.ip ?? null,
+      },
+    });
+    return withParty;
+  });
+  return guardian;
+}
+
+export async function updateGuardian(input: {
+  companyId: string;
+  userId: string;
+  id: string;
+  name?: string;
+  phone?: string | null;
+  whatsappPhone?: string | null;
+  email?: string | null;
+  relationship?: string | null;
+  notes?: string | null;
+  ip?: string | null;
+}) {
+  const existing = await prisma.guardian.findFirst({
+    where: { id: input.id, companyId: input.companyId },
+  });
+  if (!existing) throw new EducationError("NOT_FOUND", "找不到家長");
+  const data: Prisma.GuardianUpdateInput = {};
+  if (input.name !== undefined) {
+    const name = input.name.trim();
+    if (!name) throw new EducationError("VALIDATION", "家長姓名必填");
+    data.name = name;
+  }
+  if (input.phone !== undefined) data.phone = input.phone?.trim() || null;
+  if (input.whatsappPhone !== undefined) data.whatsappPhone = input.whatsappPhone?.trim() || null;
+  if (input.email !== undefined) data.email = input.email?.trim() || null;
+  if (input.relationship !== undefined) data.relationship = input.relationship?.trim() || null;
+  if (input.notes !== undefined) data.notes = input.notes?.trim() || null;
+  return prisma.$transaction(async (tx) => {
+    const updated = await tx.guardian.update({ where: { id: existing.id }, data });
+    if (existing.partyId) {
+      const phone = updated.whatsappPhone ?? updated.phone;
+      await tx.party.update({
+        where: { id: existing.partyId },
+        data: {
+          name: updated.name,
+          ...(phone !== null ? { phone } : {}),
+          ...(updated.email !== null ? { email: updated.email } : {}),
+        },
+      });
+    }
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_GUARDIAN_UPDATE",
+        entity: "Guardian",
+        entityId: updated.id,
+        details: {
+          from: { name: existing.name, phone: existing.phone, whatsappPhone: existing.whatsappPhone },
+          to: { name: updated.name, phone: updated.phone, whatsappPhone: updated.whatsappPhone },
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return updated;
+  });
+}
+
+export async function linkGuardianToStudent(input: {
+  companyId: string;
+  userId: string;
+  studentId: string;
+  guardianId: string;
+  relationship?: string | null;
+  isPrimary?: boolean;
+  ip?: string | null;
+}) {
+  const [student, guardian] = await Promise.all([
+    prisma.student.findFirst({ where: { id: input.studentId, companyId: input.companyId }, select: { id: true } }),
+    prisma.guardian.findFirst({ where: { id: input.guardianId, companyId: input.companyId } }),
+  ]);
+  if (!student) throw new EducationError("NOT_FOUND", "找不到學生");
+  if (!guardian) throw new EducationError("NOT_FOUND", "找不到家長");
+  const existing = await prisma.studentGuardian.findUnique({
+    where: { studentId_guardianId: { studentId: student.id, guardianId: guardian.id } },
+  });
+  if (existing) throw new EducationError("CONFLICT", "呢位家長已經連結咗呢位學生");
+  return prisma.$transaction(async (tx) => {
+    if (input.isPrimary) {
+      await tx.studentGuardian.updateMany({
+        where: { studentId: student.id, companyId: input.companyId },
+        data: { isPrimary: false },
+      });
+    }
+    const link = await tx.studentGuardian.create({
+      data: {
+        companyId: input.companyId,
+        studentId: student.id,
+        guardianId: guardian.id,
+        relationship: input.relationship?.trim() || guardian.relationship || null,
+        isPrimary: input.isPrimary === true,
+      },
+      include: { guardian: true },
+    });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_GUARDIAN_LINK",
+        entity: "StudentGuardian",
+        entityId: link.id,
+        details: { studentId: student.id, guardianId: guardian.id, isPrimary: link.isPrimary },
+        ip: input.ip ?? null,
+      },
+    });
+    return link;
+  });
+}
+
+export async function unlinkGuardianFromStudent(input: {
+  companyId: string;
+  userId: string;
+  studentId: string;
+  guardianId: string;
+  ip?: string | null;
+}) {
+  const link = await prisma.studentGuardian.findUnique({
+    where: { studentId_guardianId: { studentId: input.studentId, guardianId: input.guardianId } },
+    include: { guardian: { select: { name: true } }, student: { select: { name: true } } },
+  });
+  if (!link || link.companyId !== input.companyId) {
+    throw new EducationError("NOT_FOUND", "找不到家長連結");
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.studentGuardian.delete({ where: { id: link.id } });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_GUARDIAN_UNLINK",
+        entity: "StudentGuardian",
+        entityId: link.id,
+        details: { studentId: link.studentId, guardianId: link.guardianId, guardian: link.guardian.name },
+        ip: input.ip ?? null,
+      },
+    });
+  });
+  return { id: link.id };
+}
+
+export async function setPrimaryGuardian(input: {
+  companyId: string;
+  userId: string;
+  studentId: string;
+  guardianId: string;
+  ip?: string | null;
+}) {
+  const link = await prisma.studentGuardian.findUnique({
+    where: { studentId_guardianId: { studentId: input.studentId, guardianId: input.guardianId } },
+  });
+  if (!link || link.companyId !== input.companyId) {
+    throw new EducationError("NOT_FOUND", "找不到家長連結");
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.studentGuardian.updateMany({
+      where: { studentId: input.studentId, companyId: input.companyId },
+      data: { isPrimary: false },
+    });
+    await tx.studentGuardian.update({ where: { id: link.id }, data: { isPrimary: true } });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_GUARDIAN_SET_PRIMARY",
+        entity: "StudentGuardian",
+        entityId: link.id,
+        details: { studentId: input.studentId, guardianId: input.guardianId },
+        ip: input.ip ?? null,
+      },
+    });
+  });
+  return { id: link.id, isPrimary: true };
 }
 
 async function resolveStudent(companyId: string, ref: string) {
@@ -422,6 +818,88 @@ export async function listTutors(companyId: string) {
     include: { _count: { select: { classes: true } } },
     orderBy: [{ sortOrder: "asc" }, { tutorNo: "asc" }],
   });
+}
+
+export async function updateTutor(input: {
+  companyId: string;
+  userId: string;
+  id: string;
+  name?: string;
+  phone?: string | null;
+  email?: string | null;
+  speciality?: string | null;
+  status?: string;
+  ip?: string | null;
+}) {
+  const existing = await prisma.tutor.findFirst({
+    where: { id: input.id, companyId: input.companyId },
+  });
+  if (!existing) throw new EducationError("NOT_FOUND", "找不到導師");
+  const data: Prisma.TutorUpdateInput = {};
+  if (input.name !== undefined) {
+    const name = input.name.trim();
+    if (!name) throw new EducationError("VALIDATION", "導師姓名必填");
+    data.name = name;
+  }
+  if (input.phone !== undefined) data.phone = input.phone?.trim() || null;
+  if (input.email !== undefined) data.email = input.email?.trim() || null;
+  if (input.speciality !== undefined) data.speciality = input.speciality?.trim() || null;
+  if (input.status !== undefined) {
+    data.status = assertStatus(input.status, ACTIVE_INACTIVE_STATUSES, "status");
+  }
+  return prisma.$transaction(async (tx) => {
+    const updated = await tx.tutor.update({ where: { id: existing.id }, data });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_TUTOR_UPDATE",
+        entity: "Tutor",
+        entityId: updated.id,
+        details: {
+          tutorNo: updated.tutorNo,
+          from: { name: existing.name, speciality: existing.speciality, status: existing.status },
+          to: { name: updated.name, speciality: updated.speciality, status: updated.status },
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return updated;
+  });
+}
+
+export async function deleteTutor(input: {
+  companyId: string;
+  userId: string;
+  id: string;
+  ip?: string | null;
+}) {
+  const existing = await prisma.tutor.findFirst({
+    where: { id: input.id, companyId: input.companyId },
+    include: { _count: { select: { classes: true } } },
+  });
+  if (!existing) throw new EducationError("NOT_FOUND", "找不到導師");
+  if (existing._count.classes > 0) {
+    throw new EducationError(
+      "CONFLICT",
+      `唔可以刪除：仲有 ${existing._count.classes} 個班別指派咗俾呢位導師，請先改派導師`,
+    );
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.tutor.delete({ where: { id: existing.id } });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_TUTOR_DELETE",
+        entity: "Tutor",
+        entityId: existing.id,
+        details: { tutorNo: existing.tutorNo, name: existing.name },
+        ip: input.ip ?? null,
+      },
+    });
+  });
+  return { id: existing.id };
 }
 
 // ============================================================
@@ -509,6 +987,157 @@ export async function listCourses(companyId: string) {
     include: { _count: { select: { classes: true, enrollments: true } } },
     orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
   });
+}
+
+export type UpdateCourseInput = {
+  companyId: string;
+  userId: string;
+  id: string;
+  name?: string;
+  code?: string | null;
+  description?: string | null;
+  subject?: string | null;
+  planType?: EducationPlanType;
+  fee?: string | number;
+  lessonsPerTerm?: number | null;
+  termName?: string | null;
+  discountType?: EducationDiscountType;
+  discountValue?: string | number;
+  revenueAccountCode?: string | null;
+  status?: string;
+  ip?: string | null;
+};
+
+export async function updateCourse(input: UpdateCourseInput) {
+  const existing = await prisma.course.findFirst({
+    where: { id: input.id, companyId: input.companyId },
+  });
+  if (!existing) throw new EducationError("NOT_FOUND", "找不到課程");
+  const data: Prisma.CourseUpdateInput = {};
+  if (input.name !== undefined) {
+    const name = input.name.trim();
+    if (!name) throw new EducationError("VALIDATION", "課程名稱必填");
+    data.name = name;
+  }
+  if (input.code !== undefined) {
+    const code = input.code?.trim().toUpperCase();
+    if (code && code !== existing.code) {
+      const clash = await prisma.course.findUnique({
+        where: { companyId_code: { companyId: input.companyId, code } },
+      });
+      if (clash) throw new EducationError("CONFLICT", `課程編號已存在：${code}`);
+      data.code = code;
+    }
+  }
+  if (input.description !== undefined) data.description = input.description?.trim() || null;
+  if (input.subject !== undefined) data.subject = input.subject?.trim() || null;
+  if (input.planType !== undefined) {
+    if (!["PER_LESSON", "MONTHLY", "PER_TERM"].includes(input.planType)) {
+      throw new EducationError("VALIDATION", `不支援收費計劃：${input.planType}`);
+    }
+    data.planType = input.planType;
+  }
+  if (input.fee !== undefined) data.fee = parseAmount(input.fee, "fee");
+  if (input.lessonsPerTerm !== undefined) {
+    data.lessonsPerTerm = assertPositiveInt(input.lessonsPerTerm, "lessonsPerTerm");
+  }
+  if (input.termName !== undefined) data.termName = input.termName?.trim() || null;
+  if (input.discountType !== undefined) {
+    if (!["NONE", "PERCENT", "FIXED"].includes(input.discountType)) {
+      throw new EducationError("VALIDATION", `不支援折扣類型：${input.discountType}`);
+    }
+    data.defaultDiscountType = input.discountType;
+  }
+  const discountType = input.discountType ?? existing.defaultDiscountType;
+  if (input.discountValue !== undefined) {
+    const discountValue = parseAmount(input.discountValue, "discountValue");
+    if (discountType === "PERCENT" && (discountValue.lt(1) || discountValue.gt(100))) {
+      throw new EducationError("VALIDATION", "百分比折扣必須介乎 1 至 100");
+    }
+    data.defaultDiscountValue = discountValue;
+  } else if (discountType === "PERCENT") {
+    const v = existing.defaultDiscountValue;
+    if (v.lt(1) || v.gt(100)) {
+      throw new EducationError("VALIDATION", "百分比折扣必須介乎 1 至 100");
+    }
+  }
+  if (input.revenueAccountCode !== undefined) {
+    const account = input.revenueAccountCode?.trim() || "4101";
+    if (!/^\d{4}$/.test(account)) {
+      throw new EducationError("VALIDATION", "revenueAccountCode 必須為 4 位數字");
+    }
+    data.revenueAccountCode = account;
+  }
+  if (input.status !== undefined) {
+    data.status = assertStatus(input.status, ACTIVE_INACTIVE_STATUSES, "status");
+  }
+  return prisma.$transaction(async (tx) => {
+    const updated = await tx.course.update({
+      where: { id: existing.id },
+      data,
+      include: { _count: { select: { classes: true, enrollments: true } } },
+    });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_COURSE_UPDATE",
+        entity: "Course",
+        entityId: updated.id,
+        details: {
+          code: updated.code,
+          from: {
+            name: existing.name,
+            description: existing.description,
+            status: existing.status,
+            fee: existing.fee.toFixed(2),
+          },
+          to: {
+            name: updated.name,
+            description: updated.description,
+            status: updated.status,
+            fee: updated.fee.toFixed(2),
+          },
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return updated;
+  });
+}
+
+export async function deleteCourse(input: {
+  companyId: string;
+  userId: string;
+  id: string;
+  ip?: string | null;
+}) {
+  const existing = await prisma.course.findFirst({
+    where: { id: input.id, companyId: input.companyId },
+    include: { _count: { select: { classes: true, enrollments: true } } },
+  });
+  if (!existing) throw new EducationError("NOT_FOUND", "找不到課程");
+  if (existing._count.classes > 0 || existing._count.enrollments > 0) {
+    throw new EducationError(
+      "CONFLICT",
+      `唔可以刪除：仲有 ${existing._count.classes} 個班別同 ${existing._count.enrollments} 條報讀紀錄，請先清走`,
+    );
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.course.delete({ where: { id: existing.id } });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_COURSE_DELETE",
+        entity: "Course",
+        entityId: existing.id,
+        details: { code: existing.code, name: existing.name },
+        ip: input.ip ?? null,
+      },
+    });
+  });
+  return { id: existing.id };
 }
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -623,6 +1252,144 @@ export async function listClasses(companyId: string, options: { courseId?: strin
     },
     orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
   });
+}
+
+export async function updateCourseClass(input: {
+  companyId: string;
+  userId: string;
+  id: string;
+  code?: string | null;
+  name?: string;
+  tutorId?: string | null;
+  room?: string | null;
+  capacity?: number | null;
+  startDate?: string | null;
+  endDate?: string | null;
+  status?: string;
+  ip?: string | null;
+}) {
+  const existing = await prisma.courseClass.findFirst({
+    where: { id: input.id, companyId: input.companyId },
+  });
+  if (!existing) throw new EducationError("NOT_FOUND", "找不到班別");
+  const data: Prisma.CourseClassUpdateInput = {};
+  if (input.code !== undefined) {
+    const code = input.code?.trim().toUpperCase();
+    if (code && code !== existing.code) {
+      const clash = await prisma.courseClass.findUnique({
+        where: { companyId_code: { companyId: input.companyId, code } },
+      });
+      if (clash) throw new EducationError("CONFLICT", `班別編號已存在：${code}`);
+      data.code = code;
+    }
+  }
+  if (input.name !== undefined) {
+    const name = input.name.trim();
+    if (!name) throw new EducationError("VALIDATION", "班別名稱必填");
+    data.name = name;
+  }
+  if (input.tutorId !== undefined) {
+    if (input.tutorId) {
+      const tutor = await prisma.tutor.findFirst({
+        where: { id: input.tutorId, companyId: input.companyId },
+        select: { id: true },
+      });
+      if (!tutor) throw new EducationError("NOT_FOUND", "找不到導師");
+    }
+    data.tutor = input.tutorId ? { connect: { id: input.tutorId } } : { disconnect: true };
+  }
+  if (input.room !== undefined) data.room = input.room?.trim() || null;
+  if (input.capacity !== undefined) data.capacity = assertPositiveInt(input.capacity, "capacity");
+  let startDate = existing.startDate;
+  let endDate = existing.endDate;
+  if (input.startDate !== undefined) {
+    startDate = input.startDate ? parseDate(input.startDate, "startDate") : null;
+    data.startDate = startDate;
+  }
+  if (input.endDate !== undefined) {
+    endDate = input.endDate ? parseDate(input.endDate, "endDate") : null;
+    data.endDate = endDate;
+  }
+  if (startDate && endDate && endDate < startDate) {
+    throw new EducationError("VALIDATION", "班別結束日期不可早於開始日期");
+  }
+  if (input.status !== undefined) {
+    data.status = assertStatus(input.status, ACTIVE_INACTIVE_STATUSES, "status");
+  }
+  return prisma.$transaction(async (tx) => {
+    const updated = await tx.courseClass.update({
+      where: { id: existing.id },
+      data,
+      include: {
+        course: true,
+        tutor: true,
+        schedules: { orderBy: [{ weekday: "asc" }, { startTime: "asc" }] },
+        _count: { select: { enrollments: true } },
+      },
+    });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_CLASS_UPDATE",
+        entity: "CourseClass",
+        entityId: updated.id,
+        details: {
+          code: updated.code,
+          from: {
+            name: existing.name,
+            tutorId: existing.tutorId,
+            room: existing.room,
+            capacity: existing.capacity,
+            status: existing.status,
+          },
+          to: {
+            name: updated.name,
+            tutorId: updated.tutorId,
+            room: updated.room,
+            capacity: updated.capacity,
+            status: updated.status,
+          },
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return updated;
+  });
+}
+
+export async function deleteCourseClass(input: {
+  companyId: string;
+  userId: string;
+  id: string;
+  ip?: string | null;
+}) {
+  const existing = await prisma.courseClass.findFirst({
+    where: { id: input.id, companyId: input.companyId },
+    include: { _count: { select: { enrollments: true } } },
+  });
+  if (!existing) throw new EducationError("NOT_FOUND", "找不到班別");
+  if (existing._count.enrollments > 0) {
+    throw new EducationError(
+      "CONFLICT",
+      `唔可以刪除：仲有 ${existing._count.enrollments} 條報讀紀錄，請先改班別或刪除報讀紀錄`,
+    );
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.courseClass.delete({ where: { id: existing.id } });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_CLASS_DELETE",
+        entity: "CourseClass",
+        entityId: existing.id,
+        details: { code: existing.code, name: existing.name },
+        ip: input.ip ?? null,
+      },
+    });
+  });
+  return { id: existing.id };
 }
 
 // ============================================================
@@ -1112,9 +1879,11 @@ export async function upsertScheduleException(input: {
       }
     }
 
-    // 還原成原本循環堂：同一日 + 原本時間 → 刪走例外
+    const note = input.note?.trim() || null;
+
+    // 還原成原本循環堂：同一日 + 原本時間 + 冇備註 → 刪走例外
     if (newDate !== null && finalDateKey === input.originalDate) {
-      if (finalStart === null && finalEnd === null) {
+      if (finalStart === null && finalEnd === null && !note) {
         if (existing) {
           await tx.scheduleException.delete({ where: { id: existing.id } });
           await tx.auditLog.create({
@@ -1163,7 +1932,7 @@ export async function upsertScheduleException(input: {
       newDate,
       newStartTime: finalStart,
       newEndTime: finalEnd,
-      note: input.note ?? null,
+      note,
     };
     const saved = existing
       ? await tx.scheduleException.update({ where: { id: existing.id }, data })
@@ -1207,6 +1976,7 @@ export async function updateScheduleException(input: {
   newDate: string | null;
   newStartTime?: string | null;
   newEndTime?: string | null;
+  note?: string | null;
   ip?: string | null;
 }) {
   const newDate = input.newDate ? parseDateKey(input.newDate, "newDate") : null;
@@ -1222,11 +1992,13 @@ export async function updateScheduleException(input: {
     const cls = schedule.courseClass;
     const origKey = dateKeyOf(existing.originalDate);
     const tutorName = cls.tutor?.name ?? null;
+    const noteValue =
+      input.note !== undefined ? input.note?.trim() || null : existing.note;
 
     if (newDate === null) {
       await tx.scheduleException.update({
         where: { id: existing.id },
-        data: { newDate: null, newStartTime: null, newEndTime: null },
+        data: { newDate: null, newStartTime: null, newEndTime: null, note: noteValue },
       });
       await tx.auditLog.create({
         data: {
@@ -1254,8 +2026,8 @@ export async function updateScheduleException(input: {
     assertSlotTimes(effStart, effEnd);
     const sameTimes = effStart === schedule.startTime && effEnd === schedule.endTime;
 
-    // 搬返原本日子 + 原本時間 → 還原循環堂
-    if (newKey === origKey && sameTimes) {
+    // 搬返原本日子 + 原本時間 + 冇備註 → 還原循環堂
+    if (newKey === origKey && sameTimes && !noteValue) {
       await tx.scheduleException.delete({ where: { id: existing.id } });
       await tx.auditLog.create({
         data: {
@@ -1296,6 +2068,7 @@ export async function updateScheduleException(input: {
         newDate,
         newStartTime: sameTimes ? null : effStart,
         newEndTime: sameTimes ? null : effEnd,
+        note: noteValue,
       },
     });
     await tx.auditLog.create({
@@ -1456,6 +2229,7 @@ export async function updateExtraSession(input: {
   date: string;
   startTime: string;
   endTime: string;
+  note?: string | null;
   ip?: string | null;
 }) {
   const date = parseDateKey(input.date, "date");
@@ -1479,7 +2253,12 @@ export async function updateExtraSession(input: {
     });
     const updated = await tx.extraSession.update({
       where: { id: existing.id },
-      data: { date, startTime: input.startTime, endTime: input.endTime },
+      data: {
+        date,
+        startTime: input.startTime,
+        endTime: input.endTime,
+        ...(input.note !== undefined ? { note: input.note?.trim() || null } : {}),
+      },
     });
     await tx.auditLog.create({
       data: {
@@ -1955,6 +2734,210 @@ export async function listEnrollments(
   });
 }
 
+const ENROLLMENT_STATUSES = ["ACTIVE", "PAUSED", "COMPLETED", "CANCELLED"] as const;
+
+export async function updateEnrollment(input: {
+  companyId: string;
+  userId: string;
+  id: string;
+  fee?: string | number;
+  discountType?: EducationDiscountType;
+  discountValue?: string | number;
+  lessonsPerPeriod?: number | null;
+  termName?: string | null;
+  billingDay?: number;
+  startDate?: string;
+  endDate?: string | null;
+  classId?: string | null;
+  guardianId?: string | null;
+  status?: string;
+  ip?: string | null;
+}) {
+  const existing = await prisma.enrollment.findFirst({
+    where: { id: input.id, companyId: input.companyId },
+  });
+  if (!existing) throw new EducationError("NOT_FOUND", "找不到報讀紀錄");
+
+  const data: Prisma.EnrollmentUpdateInput = {};
+
+  if (input.status !== undefined) {
+    if (!(ENROLLMENT_STATUSES as readonly string[]).includes(input.status)) {
+      throw new EducationError("VALIDATION", `狀態只可以係：${ENROLLMENT_STATUSES.join(" / ")}`);
+    }
+    data.status = input.status as never;
+  }
+
+  if (input.classId !== undefined) {
+    if (input.classId) {
+      const cls = await prisma.courseClass.findFirst({
+        where: { id: input.classId, companyId: input.companyId },
+      });
+      if (!cls) throw new EducationError("NOT_FOUND", "找不到班別");
+      if (cls.courseId !== existing.courseId) {
+        throw new EducationError("VALIDATION", "班別不屬於所選課程");
+      }
+      data.courseClass = { connect: { id: cls.id } };
+    } else {
+      data.courseClass = { disconnect: true };
+    }
+  }
+
+  if (input.guardianId !== undefined) {
+    if (input.guardianId) {
+      const guardian = await prisma.guardian.findFirst({
+        where: { id: input.guardianId, companyId: input.companyId },
+      });
+      if (!guardian) throw new EducationError("NOT_FOUND", "找不到家長");
+      const party = await ensureGuardianParty({
+        companyId: input.companyId,
+        guardian: {
+          id: guardian.id,
+          name: guardian.name,
+          whatsappPhone: guardian.whatsappPhone,
+          phone: guardian.phone,
+          email: guardian.email,
+          partyId: guardian.partyId,
+        },
+      });
+      data.guardian = { connect: { id: guardian.id } };
+      data.party = { connect: { id: party.id } };
+    } else {
+      data.guardian = { disconnect: true };
+    }
+  }
+
+  const fee = input.fee !== undefined ? parseAmount(input.fee, "fee") : existing.fee;
+  const discountType = input.discountType ?? existing.discountType;
+  if (!["NONE", "PERCENT", "FIXED"].includes(discountType)) {
+    throw new EducationError("VALIDATION", `不支援折扣類型：${discountType}`);
+  }
+  const discountValue =
+    input.discountValue !== undefined
+      ? parseAmount(input.discountValue, "discountValue")
+      : existing.discountValue;
+  const lessonsPerPeriod =
+    input.lessonsPerPeriod !== undefined
+      ? assertPositiveInt(input.lessonsPerPeriod, "lessonsPerPeriod")
+      : existing.lessonsPerPeriod;
+  const feePlan = computeEducationFee({
+    planType: existing.planType,
+    fee,
+    lessonsPerPeriod,
+    discountType,
+    discountValue,
+  });
+  if (input.fee !== undefined) data.fee = fee;
+  if (input.discountType !== undefined) data.discountType = discountType;
+  if (input.discountValue !== undefined) data.discountValue = discountValue;
+  if (input.lessonsPerPeriod !== undefined) data.lessonsPerPeriod = lessonsPerPeriod;
+  if (input.fee !== undefined || input.discountType !== undefined || input.discountValue !== undefined || input.lessonsPerPeriod !== undefined) {
+    data.netFee = new Prisma.Decimal(feePlan.netFee);
+  }
+  if (input.termName !== undefined) data.termName = input.termName?.trim() || null;
+  if (input.billingDay !== undefined) {
+    if (!Number.isInteger(input.billingDay) || input.billingDay < 1 || input.billingDay > 28) {
+      throw new EducationError("VALIDATION", "billingDay 必須介乎 1 至 28");
+    }
+    data.billingDay = input.billingDay;
+  }
+  let startDate = existing.startDate;
+  let endDate = existing.endDate;
+  if (input.startDate !== undefined) {
+    startDate = parseDate(input.startDate, "startDate");
+    data.startDate = startDate;
+  }
+  if (input.endDate !== undefined) {
+    endDate = input.endDate ? parseDate(input.endDate, "endDate") : null;
+    data.endDate = endDate;
+  }
+  if (endDate && endDate < startDate) {
+    throw new EducationError("VALIDATION", "報讀結束日期不可早於開始日期");
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const updated = await tx.enrollment.update({
+      where: { id: existing.id },
+      data,
+      include: { student: true, course: true, courseClass: true, guardian: true, party: true },
+    });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_ENROLLMENT_UPDATE",
+        entity: "Enrollment",
+        entityId: updated.id,
+        details: {
+          enrollmentNo: updated.enrollmentNo,
+          from: {
+            status: existing.status,
+            fee: existing.fee.toFixed(2),
+            discountType: existing.discountType,
+            discountValue: existing.discountValue.toFixed(2),
+            netFee: existing.netFee.toFixed(2),
+            billingDay: existing.billingDay,
+            classId: existing.classId,
+            guardianId: existing.guardianId,
+          },
+          to: {
+            status: updated.status,
+            fee: updated.fee.toFixed(2),
+            discountType: updated.discountType,
+            discountValue: updated.discountValue.toFixed(2),
+            netFee: updated.netFee.toFixed(2),
+            billingDay: updated.billingDay,
+            classId: updated.classId,
+            guardianId: updated.guardianId,
+          },
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return updated;
+  });
+}
+
+export async function deleteEnrollment(input: {
+  companyId: string;
+  userId: string;
+  id: string;
+  ip?: string | null;
+}) {
+  const existing = await prisma.enrollment.findFirst({
+    where: { id: input.id, companyId: input.companyId },
+    include: {
+      _count: { select: { tuitionInvoices: true, attendance: true, makeups: true } },
+    },
+  });
+  if (!existing) throw new EducationError("NOT_FOUND", "找不到報讀紀錄");
+  const { tuitionInvoices, attendance, makeups } = existing._count;
+  if (tuitionInvoices > 0 || attendance > 0 || makeups > 0) {
+    throw new EducationError(
+      "CONFLICT",
+      `唔可以刪除：仲有 ${tuitionInvoices} 張學費單、${attendance} 條點名同 ${makeups} 條補堂紀錄；可以改狀態做「已取消」`,
+    );
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.enrollment.delete({ where: { id: existing.id } });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_ENROLLMENT_DELETE",
+        entity: "Enrollment",
+        entityId: existing.id,
+        details: {
+          enrollmentNo: existing.enrollmentNo,
+          studentId: existing.studentId,
+          courseId: existing.courseId,
+        },
+        ip: input.ip ?? null,
+      },
+    });
+  });
+  return { id: existing.id };
+}
+
 // ============================================================
 // tuition invoices
 // ============================================================
@@ -2271,6 +3254,8 @@ function formatReceipt(
     matchMethod: row.matchMethod,
     matchConfidence: row.matchConfidence,
     sourceFilename: row.sourceFilename,
+    sourceSha256: row.sourceSha256,
+    extractedJson: row.extractedJson ?? null,
     tradeDocumentId: row.tradeDocumentId,
     receiptDocNo: row.tradeDocument?.docNo ?? null,
     journalEntryId: row.tradeDocument?.journalEntryId ?? null,
@@ -2595,6 +3580,7 @@ const ATTENDANCE_STATUSES = ["PRESENT", "ABSENT", "LATE", "LEAVE", "MAKEUP"] as 
 export async function recordAttendance(input: {
   companyId: string;
   userId: string;
+  recordedBy?: string | null;
   enrollmentId?: string | null;
   enrollmentNo?: string | null;
   sessionDate: string;
@@ -2617,9 +3603,10 @@ export async function recordAttendance(input: {
       : null;
   if (!enrollment) throw new EducationError("NOT_FOUND", "找不到報讀紀錄");
   const sessionDate = parseDate(input.sessionDate, "sessionDate");
+  const recordedBy = input.recordedBy?.trim() || input.userId;
   const row = await prisma.attendanceRecord.upsert({
     where: { enrollmentId_sessionDate: { enrollmentId: enrollment.id, sessionDate } },
-    update: { status: status as never, remark: input.remark ?? null, recordedBy: input.userId },
+    update: { status: status as never, remark: input.remark ?? null, recordedBy },
     create: {
       companyId: input.companyId,
       classId: enrollment.classId,
@@ -2628,7 +3615,7 @@ export async function recordAttendance(input: {
       sessionDate,
       status: status as never,
       remark: input.remark ?? null,
-      recordedBy: input.userId,
+      recordedBy,
     },
     include: { student: true, enrollment: true },
   });

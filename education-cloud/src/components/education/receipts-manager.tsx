@@ -37,6 +37,9 @@ type ReceiptRowData = {
   bankRef: string | null;
   matchMethod: string;
   matchConfidence: number;
+  sourceFilename: string | null;
+  sourceSha256: string | null;
+  extractedJson: unknown;
   receiptDocNo: string | null;
   tradeDocumentId: string | null;
   tuitionInvoiceId: string | null;
@@ -153,8 +156,32 @@ function ReceiptRow({
         <div className="font-mono">{receipt.invoiceDocNo ?? "—"}</div>
         <div className="text-slate-400">
           {MATCH_METHOD_LABEL[receipt.matchMethod] ?? receipt.matchMethod}
-          {!locked && receipt.matchConfidence > 0 ? ` · ${Math.round(receipt.matchConfidence * 100)}%` : ""}
+          {` · 信心 ${Math.round((receipt.matchConfidence ?? 0) * 100)}%`}
         </div>
+        {(receipt.sourceFilename || receipt.sourceSha256) && (
+          <div className="mt-1 space-y-0.5 text-[11px] text-slate-500">
+            {receipt.sourceFilename && (
+              <div data-testid="receipt-source-filename" className="break-all">
+                📄 來源檔案：{receipt.sourceFilename}
+              </div>
+            )}
+            {receipt.sourceSha256 && (
+              <div data-testid="receipt-source-sha" className="font-mono" title={receipt.sourceSha256}>
+                🔐 SHA256：{receipt.sourceSha256.slice(0, 12)}…
+              </div>
+            )}
+          </div>
+        )}
+        {receipt.extractedJson != null && (
+          <details data-testid="receipt-extracted-json" className="mt-1 text-[11px] text-slate-500">
+            <summary className="cursor-pointer select-none text-slate-600">
+              🧾 原始擷取資料（JSON）
+            </summary>
+            <pre className="mt-1 max-h-48 overflow-auto rounded border border-slate-200 bg-slate-50 p-1.5 font-mono text-[10px] leading-tight text-slate-700">
+              {JSON.stringify(receipt.extractedJson, null, 2)}
+            </pre>
+          </details>
+        )}
       </td>
       <td className="px-4 py-2 text-xs">
         <div className="font-mono">{receipt.receiptDocNo ?? "—"}</div>

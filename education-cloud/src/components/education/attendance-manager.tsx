@@ -250,12 +250,13 @@ export function AttendanceManager() {
                   <th className={thClass}>課程／班別</th>
                   <th className={thClass}>狀態</th>
                   <th className={thClass}>備註</th>
+                  <th className={thClass}>記錄人</th>
                 </tr>
               </thead>
               <tbody>
                 {records.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
+                    <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
                       仲未有點名紀錄，用上面表格幫學生點名啦。
                     </td>
                   </tr>
@@ -273,6 +274,9 @@ export function AttendanceManager() {
                       </td>
                       <td className="px-4 py-2 text-xs">{ATTENDANCE_LABEL[r.status] ?? r.status}</td>
                       <td className="px-4 py-2 text-xs text-slate-600">{r.remark ?? "—"}</td>
+                      <td className="px-4 py-2 text-xs text-slate-500" data-testid="attendance-recorded-by">
+                        🧑‍💻 {r.recordedBy ?? "—"}
+                      </td>
                     </tr>
                   ))
                 )}

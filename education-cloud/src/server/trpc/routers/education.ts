@@ -19,12 +19,19 @@ import {
   createCourse,
   createCourseClass,
   createExtraSession,
+  createGuardian,
   createStudent,
   createTuitionReceipt,
   createTutor,
   deleteClassSchedule,
+  deleteCourse,
+  deleteCourseClass,
+  deleteEnrollment,
   deleteExtraSession,
+  deleteStudent,
+  deleteTutor,
   enrollStudent,
+  linkGuardianToStudent,
   generateParentStatementPdf,
   generateTimetablePdf,
   generateTuitionInvoice,
@@ -33,6 +40,7 @@ import {
   listCourses,
   listEnrollments,
   listExtraSessions,
+  listGuardians,
   listScheduleExceptions,
   listMakeups,
   listParties,
@@ -47,10 +55,18 @@ import {
   reorderCourses,
   reorderTutors,
   scheduleMakeup,
+  setPrimaryGuardian,
+  unlinkGuardianFromStudent,
   updateClassSchedule,
+  updateCourse,
+  updateCourseClass,
+  updateEnrollment,
   updateExtraSession,
+  updateGuardian,
   updateMakeupStatus,
   updateScheduleException,
+  updateStudent,
+  updateTutor,
   upsertScheduleException,
 } from "@/server/services/education";
 
@@ -95,6 +111,7 @@ export const educationRouter = router({
           phone: z.string().max(40).nullable().optional(),
           email: z.string().max(200).nullable().optional(),
           notes: z.string().max(2000).nullable().optional(),
+          status: z.enum(["active", "inactive", "graduated"]).optional(),
           guardian: z
             .object({
               name: z.string().min(1).max(120),
@@ -117,6 +134,162 @@ export const educationRouter = router({
             ip: ctx.ip,
           });
           return { student };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    update: authed
+      .input(
+        z.object({
+          id: z.string().min(1),
+          name: z.string().min(1).max(120).optional(),
+          nameEn: z.string().max(120).nullable().optional(),
+          dateOfBirth: DATE.nullable().optional(),
+          school: z.string().max(200).nullable().optional(),
+          phone: z.string().max(40).nullable().optional(),
+          email: z.string().max(200).nullable().optional(),
+          notes: z.string().max(2000).nullable().optional(),
+          status: z.enum(["active", "inactive", "graduated"]).optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const student = await updateStudent({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+            ip: ctx.ip,
+          });
+          return { student };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    delete: authed
+      .input(z.object({ id: z.string().min(1) }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await deleteStudent({
+            companyId,
+            userId: ctx.session.user.id,
+            id: input.id,
+            ip: ctx.ip,
+          });
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+
+  guardian: router({
+    list: authed.query(async ({ ctx }) => {
+      const companyId = requireCompany(ctx.session.activeCompanyId);
+      return { guardians: await listGuardians(companyId) };
+    }),
+    create: authed
+      .input(
+        z.object({
+          name: z.string().min(1).max(120),
+          phone: z.string().max(40).nullable().optional(),
+          whatsappPhone: z.string().max(40).nullable().optional(),
+          email: z.string().max(200).nullable().optional(),
+          relationship: z.string().max(40).nullable().optional(),
+          notes: z.string().max(2000).nullable().optional(),
+          studentId: z.string().nullable().optional(),
+          isPrimary: z.boolean().optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const guardian = await createGuardian({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+            ip: ctx.ip,
+          });
+          return { guardian };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    update: authed
+      .input(
+        z.object({
+          id: z.string().min(1),
+          name: z.string().min(1).max(120).optional(),
+          phone: z.string().max(40).nullable().optional(),
+          whatsappPhone: z.string().max(40).nullable().optional(),
+          email: z.string().max(200).nullable().optional(),
+          relationship: z.string().max(40).nullable().optional(),
+          notes: z.string().max(2000).nullable().optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const guardian = await updateGuardian({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+            ip: ctx.ip,
+          });
+          return { guardian };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    link: authed
+      .input(
+        z.object({
+          studentId: z.string().min(1),
+          guardianId: z.string().min(1),
+          relationship: z.string().max(40).nullable().optional(),
+          isPrimary: z.boolean().optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const link = await linkGuardianToStudent({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+            ip: ctx.ip,
+          });
+          return { link };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    unlink: authed
+      .input(z.object({ studentId: z.string().min(1), guardianId: z.string().min(1) }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await unlinkGuardianFromStudent({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+            ip: ctx.ip,
+          });
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    setPrimary: authed
+      .input(z.object({ studentId: z.string().min(1), guardianId: z.string().min(1) }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await setPrimaryGuardian({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+            ip: ctx.ip,
+          });
         } catch (e) {
           mapError(e);
         }
@@ -160,6 +333,47 @@ export const educationRouter = router({
           mapError(e);
         }
       }),
+    update: authed
+      .input(
+        z.object({
+          id: z.string().min(1),
+          name: z.string().min(1).max(120).optional(),
+          phone: z.string().max(40).nullable().optional(),
+          email: z.string().max(200).nullable().optional(),
+          speciality: z.string().max(200).nullable().optional(),
+          status: z.enum(["active", "inactive"]).optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return {
+            tutor: await updateTutor({
+              companyId,
+              userId: ctx.session.user.id,
+              ...input,
+              ip: ctx.ip,
+            }),
+          };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    delete: authed
+      .input(z.object({ id: z.string().min(1) }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await deleteTutor({
+            companyId,
+            userId: ctx.session.user.id,
+            id: input.id,
+            ip: ctx.ip,
+          });
+        } catch (e) {
+          mapError(e);
+        }
+      }),
   }),
 
   course: router({
@@ -193,6 +407,53 @@ export const educationRouter = router({
             ip: ctx.ip,
           });
           return { course };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    update: authed
+      .input(
+        z.object({
+          id: z.string().min(1),
+          name: z.string().min(1).max(200).optional(),
+          code: z.string().max(30).nullable().optional(),
+          description: z.string().max(2000).nullable().optional(),
+          subject: z.string().max(100).nullable().optional(),
+          planType: PLAN.optional(),
+          fee: AMOUNT.optional(),
+          lessonsPerTerm: z.number().int().min(1).max(200).nullable().optional(),
+          termName: z.string().max(60).nullable().optional(),
+          discountType: DISCOUNT.optional(),
+          discountValue: AMOUNT.optional(),
+          revenueAccountCode: z.string().regex(/^\d{4}$/).nullable().optional(),
+          status: z.enum(["active", "inactive"]).optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const course = await updateCourse({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+            ip: ctx.ip,
+          });
+          return { course };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    delete: authed
+      .input(z.object({ id: z.string().min(1) }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await deleteCourse({
+            companyId,
+            userId: ctx.session.user.id,
+            id: input.id,
+            ip: ctx.ip,
+          });
         } catch (e) {
           mapError(e);
         }
@@ -275,6 +536,49 @@ export const educationRouter = router({
             ip: ctx.ip,
           });
           return { class: courseClass };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    update: authed
+      .input(
+        z.object({
+          id: z.string().min(1),
+          code: z.string().max(30).nullable().optional(),
+          name: z.string().min(1).max(200).optional(),
+          tutorId: z.string().min(1).nullable().optional(),
+          room: z.string().max(100).nullable().optional(),
+          capacity: z.number().int().min(1).max(1000).nullable().optional(),
+          startDate: DATE.nullable().optional(),
+          endDate: DATE.nullable().optional(),
+          status: z.enum(["active", "inactive"]).optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const courseClass = await updateCourseClass({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+            ip: ctx.ip,
+          });
+          return { class: courseClass };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    delete: authed
+      .input(z.object({ id: z.string().min(1) }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await deleteCourseClass({
+            companyId,
+            userId: ctx.session.user.id,
+            id: input.id,
+            ip: ctx.ip,
+          });
         } catch (e) {
           mapError(e);
         }
@@ -425,6 +729,7 @@ export const educationRouter = router({
             newDate: DATE.nullable(),
             newStartTime: TIME.nullable().optional(),
             newEndTime: TIME.nullable().optional(),
+            note: z.string().max(200).nullable().optional(),
           }),
         )
         .mutation(async ({ ctx, input }) => {
@@ -487,6 +792,7 @@ export const educationRouter = router({
             date: DATE,
             startTime: TIME,
             endTime: TIME,
+            note: z.string().max(200).nullable().optional(),
           }),
         )
         .mutation(async ({ ctx, input }) => {
@@ -565,6 +871,52 @@ export const educationRouter = router({
             ip: ctx.ip,
           });
           return { enrollment };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    update: authed
+      .input(
+        z.object({
+          id: z.string().min(1),
+          fee: AMOUNT.optional(),
+          discountType: DISCOUNT.optional(),
+          discountValue: AMOUNT.optional(),
+          lessonsPerPeriod: z.number().int().min(1).max(200).nullable().optional(),
+          termName: z.string().max(60).nullable().optional(),
+          billingDay: z.number().int().min(1).max(28).optional(),
+          startDate: DATE.optional(),
+          endDate: DATE.nullable().optional(),
+          classId: z.string().min(1).nullable().optional(),
+          guardianId: z.string().min(1).nullable().optional(),
+          status: z.enum(["ACTIVE", "PAUSED", "COMPLETED", "CANCELLED"]).optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const enrollment = await updateEnrollment({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+            ip: ctx.ip,
+          });
+          return { enrollment };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    delete: authed
+      .input(z.object({ id: z.string().min(1) }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await deleteEnrollment({
+            companyId,
+            userId: ctx.session.user.id,
+            id: input.id,
+            ip: ctx.ip,
+          });
         } catch (e) {
           mapError(e);
         }
@@ -731,9 +1083,12 @@ export const educationRouter = router({
       .mutation(async ({ ctx, input }) => {
         const companyId = requireCompany(ctx.session.activeCompanyId);
         try {
+          const recorder =
+            ctx.session.user.name?.trim() || ctx.session.user.email?.trim() || ctx.session.user.id;
           const record = await recordAttendance({
             companyId,
             userId: ctx.session.user.id,
+            recordedBy: recorder,
             ...input,
             ip: ctx.ip,
           });
