@@ -17,6 +17,7 @@ import {
   thClass,
   toNullable,
 } from "@/components/education/shared";
+import { AccessTokenPanel, type AccessTokenRow } from "@/components/education/access-token-panel";
 
 type GuardianRow = {
   id: string;
@@ -57,6 +58,30 @@ type ExistingGuardian = GuardianRow & {
 function dobString(value: Date | string | null): string {
   if (!value) return "";
   return formatDate(value);
+}
+
+function GuardianTokenPanel({ guardianId }: { guardianId: string }) {
+  const tokensQ = trpc.education.parentToken.list.useQuery({ guardianId });
+  const createM = trpc.education.parentToken.create.useMutation();
+  const revokeM = trpc.education.parentToken.revoke.useMutation();
+  return (
+    <AccessTokenPanel
+      entityName="家長"
+      tokens={(tokensQ.data?.tokens ?? []) as unknown as AccessTokenRow[]}
+      loading={tokensQ.isLoading}
+      loadError={tokensQ.error ? friendlyError(tokensQ.error) : null}
+      onRefresh={async () => {
+        await tokensQ.refetch();
+      }}
+      onCreate={async (input) => {
+        const res = await createM.mutateAsync({ guardianId, ...input });
+        return { path: res.token.path };
+      }}
+      onRevoke={async (tokenId) => {
+        await revokeM.mutateAsync({ tokenId });
+      }}
+    />
+  );
 }
 
 function StudentEditPanel({
@@ -107,6 +132,8 @@ function StudentEditPanel({
 
   // 編輯家長
   const [editingGuardianId, setEditingGuardianId] = useState<string | null>(null);
+  // 家長 Portal 連結面板
+  const [tokenGuardianId, setTokenGuardianId] = useState<string | null>(null);
   const [egName, setEgName] = useState("");
   const [egPhone, setEgPhone] = useState("");
   const [egWhatsapp, setEgWhatsapp] = useState("");
@@ -356,6 +383,15 @@ function StudentEditPanel({
                     {g.email && <span className="text-slate-600">✉️ {g.email}</span>}
                     {g.notes && <span className="text-slate-500">📝 {g.notes}</span>}
                     <span className="ml-auto flex flex-wrap gap-1">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={busy !== null}
+                        onClick={() => setTokenGuardianId(tokenGuardianId === g.id ? null : g.id)}
+                        data-testid="guardian-link-btn"
+                      >
+                        🔗 家長連結
+                      </Button>
                       {!link.isPrimary && (
                         <Button
                           variant="ghost"
@@ -380,6 +416,7 @@ function StudentEditPanel({
                       </Button>
                     </span>
                   </div>
+                  {tokenGuardianId === g.id && <GuardianTokenPanel guardianId={g.id} />}
                   {isEditing && (
                     <form onSubmit={onSaveGuardian} className="mt-2 space-y-2 rounded-lg border border-blue-200 bg-blue-50/50 p-2">
                       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">

@@ -238,6 +238,7 @@ export function EnrollmentsManager() {
   const coursesQ = trpc.education.course.list.useQuery();
   const classesQ = trpc.education.class.list.useQuery({});
   const enrollmentsQ = trpc.education.enrollment.list.useQuery({});
+  const balancesQ = trpc.education.enrollment.balances.useQuery({});
   const createM = trpc.education.enrollment.create.useMutation();
 
   const [studentId, setStudentId] = useState("");
@@ -260,6 +261,9 @@ export function EnrollmentsManager() {
   const courses = coursesQ.data?.courses ?? [];
   const classes = (classesQ.data?.classes ?? []) as unknown as ClassOpt[];
   const enrollments = (enrollmentsQ.data?.enrollments ?? []) as unknown as EnrollmentRow[];
+  const balanceByEnrollment = new Map(
+    (balancesQ.data?.balances ?? []).map((b) => [b.enrollmentId, b]),
+  );
 
   const selectedCourse = courses.find((c) => c.id === courseId);
   const courseClasses = classes.filter((k) => k.courseId === courseId);
@@ -320,14 +324,14 @@ export function EnrollmentsManager() {
       setBillingDay("1");
       setStartDate(todayString());
       setEndDate("");
-      await enrollmentsQ.refetch();
+      await Promise.all([enrollmentsQ.refetch(), balancesQ.refetch()]);
     } catch (err) {
       setError(friendlyError(err));
     }
   }
 
   async function refreshAll() {
-    await Promise.all([enrollmentsQ.refetch(), studentsQ.refetch()]);
+    await Promise.all([enrollmentsQ.refetch(), balancesQ.refetch(), studentsQ.refetch()]);
   }
 
   return (
@@ -470,6 +474,7 @@ export function EnrollmentsManager() {
                   <th className={thClass}>付款人</th>
                   <th className={thClass}>收費計劃</th>
                   <th className={thClass}>淨學費</th>
+                  <th className={thClass}>📚 堂數餘額</th>
                   <th className={thClass}>出單日</th>
                   <th className={thClass}>報讀期</th>
                   <th className={thClass}>狀態</th>
@@ -479,7 +484,7 @@ export function EnrollmentsManager() {
               <tbody>
                 {enrollments.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="px-4 py-8 text-center text-slate-400">
+                    <td colSpan={11} className="px-4 py-8 text-center text-slate-400">
                       仲未有報讀紀錄，用上面表格幫學生報讀第一個課程啦。
                     </td>
                   </tr>
@@ -517,6 +522,52 @@ export function EnrollmentsManager() {
                             </div>
                           )}
                         </td>
+                        <td
+                          className="px-4 py-2 text-xs"
+                          title={
+                            balanceByEnrollment.get(en.id)
+                              ? `${balanceByEnrollment.get(en.id)?.quotaSource}；計數期間：${balanceByEnrollment.get(en.id)?.periodLabel}`
+                              : undefined
+                          }
+                        >
+                          {(() => {
+                            const b = balanceByEnrollment.get(en.id);
+                            if (!b) return <span className="text-slate-400">—</span>;
+                            return (
+                              <div className="space-y-1">
+                                <div data-testid="enrollment-balance">
+                                  {b.quota === null ? (
+                                    <span className="text-slate-500">📚 額度未定</span>
+                                  ) : (
+                                    <span
+                                      className={`inline-flex rounded-full border px-2 py-0.5 font-medium ${
+                                        b.remaining !== null && b.remaining < 0
+                                          ? "border-red-200 bg-red-50 text-red-700"
+                                          : "border-indigo-200 bg-indigo-50 text-indigo-700"
+                                      }`}
+                                    >
+                                      📚 剩餘 {b.remaining} / {b.quota} 堂
+                                    </span>
+                                  )}
+                                  <div className="mt-0.5 text-[11px] text-slate-500">
+                                    已用 {b.consumed}（出席／遲到／缺席／補堂）
+                                  </div>
+                                </div>
+                                <div
+                                  data-testid="enrollment-leave"
+                                  className={
+                                    b.leaveOverQuota
+                                      ? "font-medium text-red-600"
+                                      : "text-slate-600"
+                                  }
+                                >
+                                  📝 請假 {b.leavesUsed} / {b.maxLeavePerTerm ?? "不限"}
+                                  {b.leaveOverQuota ? " ⚠️ 已超額" : ""}
+                                </div>
+                              </div>
+                            );
+                          })()}
+                        </td>
                         <td className="px-4 py-2 text-xs">每月 {en.billingDay} 號</td>
                         <td className="px-4 py-2 text-xs text-slate-500">
                           {formatDate(en.startDate)}
@@ -536,7 +587,7 @@ export function EnrollmentsManager() {
                       </tr>
                       {editingId === en.id && (
                         <tr className="border-b border-slate-100">
-                          <td colSpan={10} className="px-4 py-3">
+                          <td colSpan={11} className="px-4 py-3">
                             <EnrollmentEditRow
                               en={en}
                               students={students}

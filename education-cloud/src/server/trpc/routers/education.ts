@@ -14,16 +14,19 @@ import {
   assignTutorToClass,
   assignTutorToCourse,
   attachTuitionReceiptInvoice,
+  computeEnrollmentBalances,
   confirmTuitionReceipt,
   createClassSchedule,
   createCourse,
   createCourseClass,
   createExtraSession,
   createGuardian,
+  createParentAccessToken,
   createStudent,
   createTuitionPaymentLink,
   createTuitionReceipt,
   createTutor,
+  createTutorAccessToken,
   deleteClassSchedule,
   deleteCourse,
   deleteCourseClass,
@@ -32,7 +35,10 @@ import {
   deleteStudent,
   deleteTutor,
   enrollStudent,
+  getAttendanceSummary,
   linkGuardianToStudent,
+  listParentAccessTokens,
+  listTutorAccessTokens,
   generateParentStatementPdf,
   generateTimetablePdf,
   generateTuitionInvoice,
@@ -56,6 +62,8 @@ import {
   reorderClasses,
   reorderCourses,
   reorderTutors,
+  revokeParentAccessToken,
+  revokeTutorAccessToken,
   scheduleMakeup,
   setPrimaryGuardian,
   unlinkGuardianFromStudent,
@@ -395,6 +403,7 @@ export const educationRouter = router({
           planType: PLAN.optional(),
           fee: AMOUNT,
           lessonsPerTerm: z.number().int().min(1).max(200).nullable().optional(),
+          maxLeavePerTerm: z.number().int().min(0).max(200).nullable().optional(),
           termName: z.string().max(60).nullable().optional(),
           discountType: DISCOUNT.optional(),
           discountValue: AMOUNT.optional(),
@@ -426,6 +435,7 @@ export const educationRouter = router({
           planType: PLAN.optional(),
           fee: AMOUNT.optional(),
           lessonsPerTerm: z.number().int().min(1).max(200).nullable().optional(),
+          maxLeavePerTerm: z.number().int().min(0).max(200).nullable().optional(),
           termName: z.string().max(60).nullable().optional(),
           discountType: DISCOUNT.optional(),
           discountValue: AMOUNT.optional(),
@@ -844,6 +854,36 @@ export const educationRouter = router({
         const companyId = requireCompany(ctx.session.activeCompanyId);
         return { enrollments: await listEnrollments(companyId, input ?? {}) };
       }),
+    /** 堂數餘額／扣堂 + 請假配額（全部報讀） */
+    balances: authed
+      .input(
+        z
+          .object({
+            status: z.enum(["ACTIVE", "PAUSED", "COMPLETED", "CANCELLED"]).optional(),
+            studentId: z.string().optional(),
+          })
+          .optional(),
+      )
+      .query(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        return {
+          balances: await computeEnrollmentBalances(companyId, {
+            status: input?.status,
+            studentIds: input?.studentId ? [input.studentId] : undefined,
+          }),
+        };
+      }),
+    /** 單一報讀堂數餘額／請假配額 */
+    balance: authed
+      .input(z.object({ enrollmentId: z.string().min(1) }))
+      .query(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        const [balance] = await computeEnrollmentBalances(companyId, {
+          enrollmentId: input.enrollmentId,
+        });
+        if (!balance) throw new TRPCError({ code: "NOT_FOUND", message: "找不到報讀紀錄" });
+        return { balance };
+      }),
     create: authed
       .input(
         z.object({
@@ -1129,6 +1169,31 @@ export const educationRouter = router({
         const companyId = requireCompany(ctx.session.activeCompanyId);
         return { records: await listAttendance(companyId, input ?? {}) };
       }),
+    summary: authed
+      .input(
+        z
+          .object({
+            from: DATE.optional(),
+            to: DATE.optional(),
+            classId: z.string().optional(),
+            enrollmentId: z.string().optional(),
+          })
+          .optional(),
+      )
+      .query(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await getAttendanceSummary({
+            companyId,
+            from: input?.from ?? null,
+            to: input?.to ?? null,
+            classId: input?.classId ?? null,
+            enrollmentId: input?.enrollmentId ?? null,
+          });
+        } catch (e) {
+          mapError(e);
+        }
+      }),
     record: authed
       .input(
         z.object({
@@ -1260,6 +1325,105 @@ export const educationRouter = router({
             sizeBytes: result.sizeBytes,
             pdfBase64: result.buffer.toString("base64"),
           };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+
+  /** 家長 Portal 連結（token 只回傳一次，DB 只存 SHA-256） */
+  parentToken: router({
+    list: authed
+      .input(z.object({ guardianId: z.string().optional() }).optional())
+      .query(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        return {
+          tokens: await listParentAccessTokens({
+            companyId,
+            guardianId: input?.guardianId,
+          }),
+        };
+      }),
+    create: authed
+      .input(
+        z.object({
+          guardianId: z.string().min(1),
+          label: z.string().max(120).nullable().optional(),
+          expiresInDays: z.number().int().min(1).max(3650).nullable().optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const token = await createParentAccessToken({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+          });
+          return { token };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    revoke: authed
+      .input(z.object({ tokenId: z.string().min(1) }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const token = await revokeParentAccessToken({
+            companyId,
+            userId: ctx.session.user.id,
+            tokenId: input.tokenId,
+          });
+          return { token };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+
+  /** 導師 App 連結（token 只回傳一次，DB 只存 SHA-256） */
+  tutorToken: router({
+    list: authed
+      .input(z.object({ tutorId: z.string().optional() }).optional())
+      .query(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        return {
+          tokens: await listTutorAccessTokens({ companyId, tutorId: input?.tutorId }),
+        };
+      }),
+    create: authed
+      .input(
+        z.object({
+          tutorId: z.string().min(1),
+          label: z.string().max(120).nullable().optional(),
+          expiresInDays: z.number().int().min(1).max(3650).nullable().optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const token = await createTutorAccessToken({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
+          });
+          return { token };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    revoke: authed
+      .input(z.object({ tokenId: z.string().min(1) }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const token = await revokeTutorAccessToken({
+            companyId,
+            userId: ctx.session.user.id,
+            tokenId: input.tokenId,
+          });
+          return { token };
         } catch (e) {
           mapError(e);
         }

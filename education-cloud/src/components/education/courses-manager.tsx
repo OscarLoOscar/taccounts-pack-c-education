@@ -36,6 +36,7 @@ type CourseRow = {
   planType: PlanType;
   fee: string | number;
   lessonsPerTerm: number | null;
+  maxLeavePerTerm: number | null;
   termName: string | null;
   defaultDiscountType: DiscountType;
   defaultDiscountValue: string | number;
@@ -94,6 +95,11 @@ function CourseEditRow({
   const [planType, setPlanType] = useState<PlanType>(course.planType);
   const [fee, setFee] = useState(String(Number(course.fee)));
   const [lessons, setLessons] = useState(course.lessonsPerTerm ? String(course.lessonsPerTerm) : "");
+  const [maxLeave, setMaxLeave] = useState(
+    course.maxLeavePerTerm !== null && course.maxLeavePerTerm !== undefined
+      ? String(course.maxLeavePerTerm)
+      : "",
+  );
   const [termName, setTermName] = useState(course.termName ?? "");
   const [discountType, setDiscountType] = useState<DiscountType>(course.defaultDiscountType);
   const [discountValue, setDiscountValue] = useState(String(Number(course.defaultDiscountValue)));
@@ -126,6 +132,7 @@ function CourseEditRow({
         planType,
         fee: fee.trim(),
         lessonsPerTerm: lessons.trim() ? Number(lessons) : null,
+        maxLeavePerTerm: maxLeave.trim() ? Number(maxLeave) : null,
         termName: planType === "PER_TERM" ? toNullable(termName) : null,
         discountType,
         discountValue: discountType === "NONE" ? 0 : discountValue.trim() || 0,
@@ -198,6 +205,17 @@ function CourseEditRow({
             <input className={inputClass} value={termName} onChange={(e) => setTermName(e.target.value)} />
           </Field>
         )}
+        <Field label="📝 每期請假上限（留空＝不限）">
+          <input
+            className={inputClass}
+            type="number"
+            min={0}
+            value={maxLeave}
+            onChange={(e) => setMaxLeave(e.target.value)}
+            placeholder="例如：2"
+            data-testid="course-edit-max-leave"
+          />
+        </Field>
         <Field label="🏷️ 折扣類型">
           <select className={inputClass} value={discountType} onChange={(e) => setDiscountType(e.target.value as DiscountType)}>
             <option value="NONE">冇折扣</option>
@@ -615,6 +633,7 @@ export function CoursesManager() {
   const [cPlan, setCPlan] = useState<PlanType>("MONTHLY");
   const [cFee, setCFee] = useState("");
   const [cLessons, setCLessons] = useState("");
+  const [cMaxLeave, setCMaxLeave] = useState("");
   const [cTermName, setCTermName] = useState("");
   const [cDiscountType, setCDiscountType] = useState<DiscountType>("NONE");
   const [cDiscountValue, setCDiscountValue] = useState("");
@@ -670,6 +689,7 @@ export function CoursesManager() {
         planType: cPlan,
         fee: cFee.trim(),
         lessonsPerTerm: cLessons.trim() ? Number(cLessons) : null,
+        maxLeavePerTerm: cMaxLeave.trim() ? Number(cMaxLeave) : null,
         termName: cPlan === "PER_TERM" ? toNullable(cTermName) : null,
         discountType: cDiscountType,
         discountValue: cDiscountType === "NONE" ? 0 : cDiscountValue.trim() || 0,
@@ -681,6 +701,7 @@ export function CoursesManager() {
       setCSubject("");
       setCFee("");
       setCLessons("");
+      setCMaxLeave("");
       setCTermName("");
       setCDiscountType("NONE");
       setCDiscountValue("");
@@ -794,6 +815,17 @@ export function CoursesManager() {
               <input className={inputClass} value={cTermName} onChange={(e) => setCTermName(e.target.value)} placeholder="例如：2026 秋季" />
             </Field>
           )}
+          <Field label="📝 每期請假上限（留空＝不限）">
+            <input
+              className={inputClass}
+              type="number"
+              min={0}
+              value={cMaxLeave}
+              onChange={(e) => setCMaxLeave(e.target.value)}
+              placeholder="例如：2"
+              data-testid="course-create-max-leave"
+            />
+          </Field>
           <Field label="🏷️ 折扣類型">
             <select className={inputClass} value={cDiscountType} onChange={(e) => setCDiscountType(e.target.value as DiscountType)}>
               <option value="NONE">冇折扣</option>
@@ -871,7 +903,14 @@ export function CoursesManager() {
                         <td className="px-4 py-2">
                           <StatusBadge label={activeStatusLabel(c.status)} className={activeStatusClass(c.status)} />
                         </td>
-                        <td className="px-4 py-2 text-xs">{PLAN_LABEL[c.planType] ?? c.planType}</td>
+                        <td className="px-4 py-2 text-xs">
+                          <div>{PLAN_LABEL[c.planType] ?? c.planType}</div>
+                          {c.maxLeavePerTerm !== null && c.maxLeavePerTerm !== undefined && (
+                            <div className="text-[11px] text-slate-500" data-testid="course-max-leave">
+                              📝 請假上限 {c.maxLeavePerTerm} 次／期
+                            </div>
+                          )}
+                        </td>
                         <td className="px-4 py-2 font-mono text-xs">
                           {formatMoney(c.fee)}
                           {c.planType === "PER_LESSON" && c.lessonsPerTerm ? ` × ${c.lessonsPerTerm} 堂` : ""}

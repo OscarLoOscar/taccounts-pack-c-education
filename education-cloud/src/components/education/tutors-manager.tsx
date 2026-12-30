@@ -17,6 +17,31 @@ import {
   thClass,
   toNullable,
 } from "@/components/education/shared";
+import { AccessTokenPanel, type AccessTokenRow } from "@/components/education/access-token-panel";
+
+function TutorTokenPanel({ tutorId }: { tutorId: string }) {
+  const tokensQ = trpc.education.tutorToken.list.useQuery({ tutorId });
+  const createM = trpc.education.tutorToken.create.useMutation();
+  const revokeM = trpc.education.tutorToken.revoke.useMutation();
+  return (
+    <AccessTokenPanel
+      entityName="導師"
+      tokens={(tokensQ.data?.tokens ?? []) as unknown as AccessTokenRow[]}
+      loading={tokensQ.isLoading}
+      loadError={tokensQ.error ? friendlyError(tokensQ.error) : null}
+      onRefresh={async () => {
+        await tokensQ.refetch();
+      }}
+      onCreate={async (input) => {
+        const res = await createM.mutateAsync({ tutorId, ...input });
+        return { path: res.token.path };
+      }}
+      onRevoke={async (tokenId) => {
+        await revokeM.mutateAsync({ tokenId });
+      }}
+    />
+  );
+}
 
 type TutorRow = {
   id: string;
@@ -146,6 +171,7 @@ export function TutorsManager() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [tokenTutorId, setTokenTutorId] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
 
   async function onSubmit(e: FormEvent) {
@@ -244,16 +270,33 @@ export function TutorsManager() {
                         <td className="px-4 py-2 text-slate-600">{t.speciality ?? "—"}</td>
                         <td className="px-4 py-2 text-xs text-slate-600">{t._count.classes} 班</td>
                         <td className="px-4 py-2">
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => setEditingId(editingId === t.id ? null : t.id)}
-                            icon={<Icon name="pen" size={14} />}
-                          >
-                            ✏️ 編輯
-                          </Button>
+                          <div className="flex flex-wrap gap-1.5">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => setEditingId(editingId === t.id ? null : t.id)}
+                              icon={<Icon name="pen" size={14} />}
+                            >
+                              ✏️ 編輯
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => setTokenTutorId(tokenTutorId === t.id ? null : t.id)}
+                              data-testid="tutor-link-btn"
+                            >
+                              🔗 導師連結
+                            </Button>
+                          </div>
                         </td>
                       </tr>
+                      {tokenTutorId === t.id && (
+                        <tr className="border-b border-slate-100">
+                          <td colSpan={8} className="px-4 py-3">
+                            <TutorTokenPanel tutorId={t.id} />
+                          </td>
+                        </tr>
+                      )}
                       {editingId === t.id && (
                         <tr className="border-b border-slate-100">
                           <td colSpan={8} className="px-4 py-3">

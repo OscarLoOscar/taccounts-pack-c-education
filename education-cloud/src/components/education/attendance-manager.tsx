@@ -114,8 +114,25 @@ export function AttendanceManager() {
   const enrollmentsQ = trpc.education.enrollment.list.useQuery({ status: "ACTIVE" });
   const attendanceQ = trpc.education.attendance.list.useQuery({});
   const makeupsQ = trpc.education.makeup.list.useQuery({});
+  const classesQ = trpc.education.class.list.useQuery({});
   const recordM = trpc.education.attendance.record.useMutation();
   const scheduleM = trpc.education.makeup.schedule.useMutation();
+
+  // ---- attendance summary filter ----
+  const [sumFrom, setSumFrom] = useState("");
+  const [sumTo, setSumTo] = useState("");
+  const [sumClassId, setSumClassId] = useState("");
+  const [sumApplied, setSumApplied] = useState<{ from?: string; to?: string; classId?: string }>({});
+  const summaryQ = trpc.education.attendance.summary.useQuery(sumApplied);
+
+  function onApplySummary(e: FormEvent) {
+    e.preventDefault();
+    setSumApplied({
+      ...(sumFrom ? { from: sumFrom } : {}),
+      ...(sumTo ? { to: sumTo } : {}),
+      ...(sumClassId ? { classId: sumClassId } : {}),
+    });
+  }
 
   // ---- attendance form ----
   const [aEnrollmentId, setAEnrollmentId] = useState("");
@@ -136,6 +153,9 @@ export function AttendanceManager() {
   const enrollments = enrollmentsQ.data?.enrollments ?? [];
   const records = attendanceQ.data?.records ?? [];
   const makeups = makeupsQ.data?.makeups ?? [];
+  const classes = classesQ.data?.classes ?? [];
+  const summaryRows = summaryQ.data?.rows ?? [];
+  const summaryByClass = summaryQ.data?.byClass ?? [];
 
   async function onRecord(e: FormEvent) {
     e.preventDefault();
@@ -160,7 +180,7 @@ export function AttendanceManager() {
         `✅ 已為 ${res.record.student.name} 記錄 ${aDate}：${ATTENDANCE_LABEL[aStatus] ?? aStatus}`,
       );
       setARemark("");
-      await attendanceQ.refetch();
+      await Promise.all([attendanceQ.refetch(), summaryQ.refetch()]);
     } catch (err) {
       setAError(friendlyError(err));
     }
@@ -196,6 +216,153 @@ export function AttendanceManager() {
 
   return (
     <div className="space-y-4">
+      {/* 出席率統計 */}
+      <section className={cardClass} data-testid="attendance-summary">
+        <h2 className="font-semibold text-slate-900">📊 出席率統計</h2>
+        <form onSubmit={onApplySummary} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Field label="📅 由">
+            <input
+              className={inputClass}
+              type="date"
+              value={sumFrom}
+              onChange={(e) => setSumFrom(e.target.value)}
+              data-testid="summary-from"
+            />
+          </Field>
+          <Field label="📅 至">
+            <input
+              className={inputClass}
+              type="date"
+              value={sumTo}
+              onChange={(e) => setSumTo(e.target.value)}
+              data-testid="summary-to"
+            />
+          </Field>
+          <Field label="🏫 班別">
+            <select
+              className={inputClass}
+              value={sumClassId}
+              onChange={(e) => setSumClassId(e.target.value)}
+              data-testid="summary-class"
+            >
+              <option value="">— 全部班別 —</option>
+              {classes.map((k) => (
+                <option key={k.id} value={k.id}>
+                  {k.code} · {k.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <div className="flex items-end">
+            <Button
+              type="submit"
+              variant="secondary"
+              loading={summaryQ.isFetching}
+              icon={<Icon name="chart" size={16} />}
+              data-testid="summary-apply"
+            >
+              🔍 套用篩選
+            </Button>
+          </div>
+        </form>
+        <p className="text-xs text-slate-500">
+          ℹ️ {summaryQ.data?.formula ?? "出席率 = (出席 + 遲到 + 補堂) ÷ 總堂數"}
+        </p>
+        {summaryQ.isLoading ? (
+          <p className="py-2 text-sm text-slate-500">載入中…</p>
+        ) : summaryQ.error ? (
+          <p className="py-2 text-sm text-red-600">{friendlyError(summaryQ.error)}</p>
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50">
+                    <th className={thClass}>學生</th>
+                    <th className={thClass}>課程／班別</th>
+                    <th className={thClass}>✅ 出席</th>
+                    <th className={thClass}>❌ 缺席</th>
+                    <th className={thClass}>⏰ 遲到</th>
+                    <th className={thClass}>📝 請假</th>
+                    <th className={thClass}>🔁 補堂</th>
+                    <th className={thClass}>總堂數</th>
+                    <th className={thClass}>📈 出席率</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {summaryRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="px-4 py-6 text-center text-slate-400">
+                        呢個篩選範圍未有出席紀錄。
+                      </td>
+                    </tr>
+                  ) : (
+                    summaryRows.map((row) => (
+                      <tr key={row.enrollmentId} className="border-b border-slate-100" data-testid="summary-row">
+                        <td className="px-4 py-2">
+                          <span className="font-medium text-slate-900">{row.studentName}</span>
+                          <span className="ml-1 font-mono text-[11px] text-slate-500">{row.studentNo}</span>
+                        </td>
+                        <td className="px-4 py-2 text-xs text-slate-600">
+                          {row.courseName}
+                          {row.className ? ` · ${row.className}` : ""}
+                        </td>
+                        <td className="px-4 py-2 text-xs">{row.present}</td>
+                        <td className="px-4 py-2 text-xs">{row.absent}</td>
+                        <td className="px-4 py-2 text-xs">{row.late}</td>
+                        <td className="px-4 py-2 text-xs">{row.leave}</td>
+                        <td className="px-4 py-2 text-xs">{row.makeup}</td>
+                        <td className="px-4 py-2 text-xs font-medium">{row.total}</td>
+                        <td className="px-4 py-2 text-sm font-semibold text-slate-900" data-testid="summary-rate">
+                          {row.attendanceRate === null ? "—" : `${row.attendanceRate}%`}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {summaryByClass.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50">
+                      <th className={thClass}>班別統計</th>
+                      <th className={thClass}>✅ 出席</th>
+                      <th className={thClass}>❌ 缺席</th>
+                      <th className={thClass}>⏰ 遲到</th>
+                      <th className={thClass}>📝 請假</th>
+                      <th className={thClass}>🔁 補堂</th>
+                      <th className={thClass}>總堂數</th>
+                      <th className={thClass}>📈 出席率</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {summaryByClass.map((cls) => (
+                      <tr key={cls.classId ?? "__none__"} className="border-b border-slate-100">
+                        <td className="px-4 py-2 text-xs font-medium text-slate-900">
+                          {cls.classCode ? `${cls.classCode} · ` : ""}
+                          {cls.className ?? "未指定班別"}
+                        </td>
+                        <td className="px-4 py-2 text-xs">{cls.present}</td>
+                        <td className="px-4 py-2 text-xs">{cls.absent}</td>
+                        <td className="px-4 py-2 text-xs">{cls.late}</td>
+                        <td className="px-4 py-2 text-xs">{cls.leave}</td>
+                        <td className="px-4 py-2 text-xs">{cls.makeup}</td>
+                        <td className="px-4 py-2 text-xs font-medium">{cls.total}</td>
+                        <td className="px-4 py-2 text-sm font-semibold text-slate-900">
+                          {cls.attendanceRate === null ? "—" : `${cls.attendanceRate}%`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+
       {/* 點名 */}
       <form onSubmit={onRecord} className={cardClass}>
         <h2 className="font-semibold text-slate-900">✋ 課堂點名</h2>
@@ -351,7 +518,11 @@ export function AttendanceManager() {
                       key={m.id}
                       makeup={m}
                       onChanged={async () => {
-                        await Promise.all([makeupsQ.refetch(), attendanceQ.refetch()]);
+                        await Promise.all([
+                          makeupsQ.refetch(),
+                          attendanceQ.refetch(),
+                          summaryQ.refetch(),
+                        ]);
                       }}
                     />
                   ))

@@ -168,6 +168,8 @@ model Company {
   makeupLessons      MakeupLesson[]
   scheduleExceptions ScheduleException[]
   extraSessions      ExtraSession[]
+  parentAccessTokens ParentAccessToken[]
+  tutorAccessTokens  TutorAccessToken[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -717,6 +719,7 @@ model Guardian {
   students      StudentGuardian[]
   enrollments   Enrollment[]
   receipts      TuitionReceipt[]
+  accessTokens  ParentAccessToken[]
   createdAt     DateTime          @default(now())
   updatedAt     DateTime          @updatedAt
 
@@ -752,10 +755,11 @@ model Tutor {
   speciality String?
   status     String        @default("active")
   sortOrder  Int           @default(0)
-  company    Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  classes    CourseClass[]
-  createdAt  DateTime      @default(now())
-  updatedAt  DateTime      @updatedAt
+  company      Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  classes      CourseClass[]
+  accessTokens TutorAccessToken[]
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
 
   @@unique([companyId, tutorNo])
   @@index([companyId])
@@ -772,6 +776,8 @@ model Course {
   planType             EducationPlanType     @default(MONTHLY)
   fee                  Decimal               @default(0) @db.Decimal(18, 2)
   lessonsPerTerm       Int?
+  /** 每期請假上限（null = 不限）；用於點名請假配額檢查 */
+  maxLeavePerTerm      Int?
   termName             String?
   defaultDiscountType  EducationDiscountType @default(NONE)
   defaultDiscountValue Decimal               @default(0) @db.Decimal(18, 2)
@@ -1019,4 +1025,48 @@ model ExtraSession {
   @@index([companyId, date])
   @@index([classId, date])
   @@map("extra_sessions")
+}
+
+// ---------- 家長 Portal 連結（tokenised，只存 SHA-256） ----------
+
+/// 家長專屬連結：token 明文只喺建立時回傳一次，DB 只存 SHA-256。
+/// 連結只可以睇／下載該 guardian（同一 company）連結學生嘅資料。
+model ParentAccessToken {
+  id          String    @id @default(cuid())
+  companyId   String
+  guardianId  String
+  tokenHash   String    @unique
+  label       String?
+  expiresAt   DateTime?
+  revokedAt   DateTime?
+  lastUsedAt  DateTime?
+  createdById String?
+  createdAt   DateTime  @default(now())
+
+  company  Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  guardian Guardian @relation(fields: [guardianId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, guardianId])
+  @@map("parent_access_tokens")
+}
+
+// ---------- 導師 App 連結（tokenised，只存 SHA-256） ----------
+
+model TutorAccessToken {
+  id          String    @id @default(cuid())
+  companyId   String
+  tutorId     String
+  tokenHash   String    @unique
+  label       String?
+  expiresAt   DateTime?
+  revokedAt   DateTime?
+  lastUsedAt  DateTime?
+  createdById String?
+  createdAt   DateTime  @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  tutor   Tutor   @relation(fields: [tutorId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, tutorId])
+  @@map("tutor_access_tokens")
 }

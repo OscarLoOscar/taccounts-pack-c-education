@@ -71,6 +71,10 @@ const AUDIT_ACTION_LABEL: Record<string, string> = {
   INTEGRATION_DOCUMENT_UPLOAD: "上傳文件",
   INTEGRATION_MAPPINGS_UPDATE: "更新科目對應",
   INTEGRATION_PARTY_UPSERT: "更新客戶／供應商",
+  EDUCATION_PARENT_TOKEN_CREATE: "產生家長連結",
+  EDUCATION_PARENT_TOKEN_REVOKE: "撤銷家長連結",
+  EDUCATION_TUTOR_TOKEN_CREATE: "產生導師連結",
+  EDUCATION_TUTOR_TOKEN_REVOKE: "撤銷導師連結",
 };
 
 export function auditActionLabel(action: string): string {
