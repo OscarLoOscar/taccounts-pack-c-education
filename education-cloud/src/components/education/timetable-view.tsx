@@ -170,6 +170,16 @@ function slotLabel(s: { startTime: string; endTime: string }): string {
   return `${s.startTime}–${s.endTime}`;
 }
 
+/** 開始時間 + 1 小時（HH:MM；超過 23:59 夾去 23:59，冇效時間回傳 null） */
+function plusOneHour(hhmm: string): string | null {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm ?? "");
+  if (!m) return null;
+  const total = Math.min(Number(m[1]) * 60 + Number(m[2]) + 60, 23 * 60 + 59);
+  const hh = String(Math.floor(total / 60)).padStart(2, "0");
+  const mm = String(total % 60).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
 function startOfDay(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate());
 }
@@ -1287,9 +1297,15 @@ export function TimetableView() {
                 type="time"
                 data-testid="panel-start-time"
                 value={panel.startTime}
-                onChange={(e) =>
-                  setPanel({ ...panel, startTime: e.target.value })
-                }
+                onChange={(e) => {
+                  const startTime = e.target.value;
+                  const autoEnd = plusOneHour(startTime);
+                  setPanel({
+                    ...panel,
+                    startTime,
+                    endTime: autoEnd ?? panel.endTime,
+                  });
+                }}
                 className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono text-sm"
               />
             </label>
