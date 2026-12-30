@@ -17,6 +17,7 @@ const REASON_TEXT: Record<string, string> = {
 
 export function InviteAccept({ token, check }: { token: string; check: Check }) {
   const router = useRouter();
+  const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -34,7 +35,9 @@ export function InviteAccept({ token, check }: { token: string; check: Check }) 
     );
   }
 
-  const { email: inviteEmail } = check;
+  // 開放式自動 Token：check.email === null，對方自己填電郵
+  const isOpen = check.email === null;
+  const loginEmail = isOpen ? email.trim().toLowerCase() : check.email;
 
   async function accept() {
     setError(null);
@@ -43,7 +46,7 @@ export function InviteAccept({ token, check }: { token: string; check: Check }) 
       const res = await fetch("/api/invite/accept", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, name, password }),
+        body: JSON.stringify(isOpen ? { token, email, name, password } : { token, name, password }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -51,12 +54,18 @@ export function InviteAccept({ token, check }: { token: string; check: Check }) 
           router.push(`/login?callbackUrl=${encodeURIComponent(`/invite/${token}`)}`);
           return;
         }
+        if (data.code === "EMAIL_EXISTS") {
+          setError(
+            data.message ?? "呢個電郵已經有帳號，請用另一個電郵，或叫管理員用指定電郵邀請",
+          );
+          return;
+        }
         setError(friendlyError(data.message ?? "接受邀請失敗"));
         return;
       }
       // 新使用者：建立成功後自動登入
-      if (password) {
-        const r = await signIn("credentials", { redirect: false, email: inviteEmail, password });
+      if (password && loginEmail) {
+        const r = await signIn("credentials", { redirect: false, email: loginEmail, password });
         if (r?.error) {
           setError("帳號已建立，請前往登入頁登入");
           router.push("/login");
@@ -72,11 +81,18 @@ export function InviteAccept({ token, check }: { token: string; check: Check }) 
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-slate-600">
-        <span className="font-medium text-slate-900">{check.companyName}</span> 邀請{" "}
-        <span className="font-medium text-slate-900">{check.email}</span> 加入，角色：{" "}
-        <span className="font-medium">{roleLabel(check.role)}</span>
-      </p>
+      {isOpen ? (
+        <p className="text-sm text-slate-600">
+          「<span className="font-medium text-slate-900">{check.companyName}</span>
+          」邀請你加入，角色：<span className="font-medium">{roleLabel(check.role)}</span>
+        </p>
+      ) : (
+        <p className="text-sm text-slate-600">
+          <span className="font-medium text-slate-900">{check.companyName}</span> 邀請{" "}
+          <span className="font-medium text-slate-900">{check.email}</span> 加入，角色：{" "}
+          <span className="font-medium">{roleLabel(check.role)}</span>
+        </p>
+      )}
 
       {done ? (
         <p className="text-green-600 text-sm">✅ 已成功加入，正在前往主頁…</p>
@@ -98,6 +114,21 @@ export function InviteAccept({ token, check }: { token: string; check: Check }) 
           }}
           className="space-y-3"
         >
+          {isOpen && (
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">
+                📧 你嘅電郵
+              </label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                placeholder="you@company.com"
+              />
+            </div>
+          )}
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-1">姓名</label>
             <input

@@ -13,8 +13,8 @@ type NavItem = {
   href: string;
   label: string;
   icon: IconName;
-  /** "admin" = ADMIN/OWNER；"invite" = 只限 ADMIN */
-  require?: "admin" | "invite";
+  /** "admin" = ADMIN/OWNER */
+  require?: "admin";
   /** /dashboard 要 exact match；/dashboard/entries 唔好食埋 /entries/new */
   exact?: boolean;
   excludePrefix?: string;
@@ -60,7 +60,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     items: [
       { href: "/dashboard/approvals", label: "✅ 待批核", icon: "check", require: "admin" },
       { href: "/dashboard/admin/users", label: "👥 同事帳號", icon: "users", require: "admin" },
-      { href: "/dashboard/admin/invites", label: "✉️ 邀請同事", icon: "mail", require: "invite" },
+      { href: "/dashboard/admin/invites", label: "✉️ 邀請同事", icon: "mail", require: "admin" },
       { href: "/dashboard/admin/audit", label: "📋 操作紀錄", icon: "clipboard", require: "admin" },
       { href: "/dashboard/settings/billing", label: "💳 付款與訂閱", icon: "card" },
       { href: "/dashboard/settings/mfa", label: "🔑 雙重認證", icon: "key" },
@@ -105,8 +105,6 @@ export function Shell({
     setMobileOpen(true);
   }
   const isAdmin = activeRole === "ADMIN" || activeRole === "OWNER";
-  // OWNER 無邀請功能（邀請僅 ADMIN）
-  const canInvite = activeRole === "ADMIN";
   const onBillingPage = pathname.startsWith("/dashboard/settings/billing");
 
   // 未付費 OWNER 只能停留在付款頁
@@ -131,17 +129,13 @@ export function Shell({
     }
   }
 
-  function lockedReason(item: NavItem): string {
-    if (item.require === "invite" && activeRole === "OWNER") {
-      return "只有管理員（ADMIN）可以邀請同事；老闆帳號唔可以發邀請";
-    }
+  function lockedReason(): string {
     return "只有老闆或管理員可以用呢個功能";
   }
 
   function canSee(item: NavItem): boolean {
     if (!item.require) return true;
-    if (item.require === "admin") return isAdmin;
-    return canInvite;
+    return isAdmin;
   }
 
   const sidebar = (
@@ -195,7 +189,7 @@ export function Shell({
                   return (
                     <li key={item.href}>
                       <span
-                        title={lockedReason(item)}
+                        title={lockedReason()}
                         aria-disabled="true"
                         className="flex cursor-not-allowed items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-slate-400"
                       >

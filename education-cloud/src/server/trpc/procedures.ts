@@ -108,7 +108,7 @@ export const admin = procedure.use(
   }),
 );
 
-/** 僅 ADMIN（OWNER 不含）：邀請功能專用（OWNER 無邀請權限） */
+/** 僅 ADMIN（OWNER 不含）；邀請功能已改用 admin（ADMIN/OWNER 皆可），此 procedure 保留備用 */
 export const adminOnly = procedure.use(
   middleware(async ({ ctx, next }) => {
     if (!ctx.session?.user?.id) {

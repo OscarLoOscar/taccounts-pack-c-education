@@ -193,7 +193,7 @@ model UserCompany {
 // ---------- Admin 邀請（無公開註冊） ----------
 model Invitation {
   id         String    @id @default(cuid())
-  email      String
+  email      String?   // null = 開放式自動 Token 邀請（對方接受時自己填電郵）
   companyId  String
   role       Role      @default(ACCOUNTANT)
   tokenHash  String    @unique // 只存 token 的 SHA-256，DB 洩漏也無法還原連結

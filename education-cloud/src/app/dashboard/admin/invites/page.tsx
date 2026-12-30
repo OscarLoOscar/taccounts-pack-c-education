@@ -10,9 +10,9 @@ export const instant = false;
 export default async function InvitesPage() {
   await connection(); // Auth.js 初始化含 crypto.getRandomValues，需於請求時渲染
   const session = await auth();
-  // 邀請僅 ADMIN（OWNER 無邀請功能）；以 DB 角色為準
+  // 邀請：ADMIN 或 OWNER（老闆）都可以；以 DB 角色為準
   const membership = await getActiveMembership(session);
-  if (!membership || membership.role !== "ADMIN") {
+  if (!membership || (membership.role !== "ADMIN" && membership.role !== "OWNER")) {
     redirect("/dashboard");
   }
   return (

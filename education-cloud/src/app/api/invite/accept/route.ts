@@ -1,8 +1,13 @@
 /**
  * 接受邀請 API：
- *  - 已登入且信箱相符 → 直接綁定公司
- *  - 使用者已存在但未登入 → 409 LOGIN_REQUIRED（前端導向登入）
- *  - 全新使用者 → 建立帳號（bcrypt 密碼）+ 綁定
+ *  - 指定電郵邀請（check.email 非 null）：
+ *      · 已登入且信箱相符 → 直接綁定公司
+ *      · 使用者已存在但未登入 → 409 LOGIN_REQUIRED（前端導向登入）
+ *      · 全新使用者 → 建立帳號（bcrypt 密碼）+ 綁定
+ *  - 開放式自動 Token 邀請（check.email === null）：
+ *      · 對方自己填電郵 + 姓名 + 密碼 → 建立全新帳號 + 綁定
+ *      · 電郵已有帳號 → 409 EMAIL_EXISTS（唔會自動幫現有帳號入公司，防誤加）
+ *      · 已用同一電郵登入 → 直接綁定
  * 安全：同源檢查、IP 限流、密碼長度上限（bcrypt 72 bytes）、原子接受邀請
  */
 import { NextRequest, NextResponse } from "next/server";
@@ -16,6 +21,7 @@ import { rateLimit } from "@/server/rate-limit";
 
 const MAX_ATTEMPTS = 30;
 const WINDOW_SEC = 15 * 60;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function POST(req: NextRequest) {
   if (!isSameOriginRequest(req)) {
@@ -45,6 +51,93 @@ export async function POST(req: NextRequest) {
 
   const session = await auth();
   const sessionEmail = session?.user?.email?.toLowerCase() ?? null;
+
+  // ---------- 開放式自動 Token 邀請（對方自己填電郵） ----------
+  if (check.email === null) {
+    const email = String(body.email ?? "").trim().toLowerCase();
+    if (email.length > 254 || !EMAIL_RE.test(email)) {
+      return NextResponse.json(
+        { code: "INVALID_EMAIL", message: "請輸入有效嘅電郵" },
+        { status: 400 },
+      );
+    }
+
+    // 已用同一電郵登入 → 直接綁定公司
+    if (session?.user?.id && sessionEmail === email) {
+      try {
+        const r = await acceptInvitation(check.invitationId, session.user.id, ip, email);
+        return NextResponse.json({ ok: true, companyId: r.companyId });
+      } catch (e) {
+        return NextResponse.json(
+          { code: "ACCEPT_FAILED", message: e instanceof Error ? e.message : "接受邀請失敗" },
+          { status: 409 },
+        );
+      }
+    }
+
+    // 安全：開放式邀請唔會自動幫現有帳號加入公司
+    const existingUser = await prisma.user.findUnique({ where: { email } });
+    if (existingUser) {
+      return NextResponse.json(
+        {
+          code: "EMAIL_EXISTS",
+          message: "呢個電郵已經有帳號，請用另一個電郵，或叫管理員用指定電郵邀請",
+        },
+        { status: 409 },
+      );
+    }
+
+    if (
+      !name ||
+      name.length > 50 ||
+      password.length < 8 ||
+      Buffer.byteLength(password, "utf8") > 72
+    ) {
+      return NextResponse.json(
+        { code: "WEAK_INPUT", message: "請提供姓名（最多 50 字）與 8 位以上密碼（最多 72 bytes）" },
+        { status: 400 },
+      );
+    }
+
+    let userId: string;
+    try {
+      const user = await prisma.user.create({
+        data: {
+          email,
+          name,
+          passwordHash: await bcrypt.hash(password, 12),
+          emailVerified: new Date(),
+        },
+      });
+      userId = user.id;
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
+        return NextResponse.json(
+          {
+            code: "EMAIL_EXISTS",
+            message: "呢個電郵已經有帳號，請用另一個電郵，或叫管理員用指定電郵邀請",
+          },
+          { status: 409 },
+        );
+      }
+      console.error("[invite/accept] create user failed:", e);
+      return NextResponse.json({ code: "INTERNAL", message: "接受邀請失敗，請稍後再試" }, { status: 500 });
+    }
+
+    try {
+      const r = await acceptInvitation(check.invitationId, userId, ip, email);
+      return NextResponse.json({ ok: true, companyId: r.companyId });
+    } catch (e) {
+      // 邀請爭奪失敗：清走啱啱建立但未入公司嘅帳號
+      await prisma.user.delete({ where: { id: userId } }).catch(() => {});
+      return NextResponse.json(
+        { code: "ACCEPT_FAILED", message: e instanceof Error ? e.message : "接受邀請失敗" },
+        { status: 409 },
+      );
+    }
+  }
+
+  // ---------- 指定電郵邀請（舊有流程不變） ----------
   const inviteEmail = check.email.toLowerCase();
 
   // 已登入但係另一個帳號：唔可以幫其他人接受邀請

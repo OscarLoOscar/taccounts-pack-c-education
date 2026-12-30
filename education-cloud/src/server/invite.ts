@@ -54,24 +54,31 @@ export function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-/** ADMIN 建立邀請（OWNER 無邀請功能），回傳僅此一次可用的邀請連結 */
+/**
+ * ADMIN/OWNER 建立邀請，回傳僅此一次可用的邀請連結
+ *  - 指定 email：舊有流程（對方必須用該電郵接受）
+ *  - email 省略／null：開放式「自動 Token」（對方接受時自己填電郵）
+ */
 export async function createInvitation(input: {
   companyId: string;
-  email: string;
+  email?: string | null;
   role: Role;
   invitedById: string;
   ip?: string | null;
 }): Promise<{ token: string; expiresAt: Date }> {
-  // 安全：ADMIN 邀請功能唔可以建立 OWNER（防權限提升）
+  // 安全：邀請功能唔可以建立 OWNER（防權限提升）
   if (input.role === "OWNER") throw new Error("不可邀請 OWNER");
-  const existing = await prisma.userCompany.findFirst({
-    where: { companyId: input.companyId, user: { email: input.email } },
-  });
-  if (existing) throw new Error("該使用者已是本公司的成員");
+  const email = input.email?.trim() ? input.email.trim().toLowerCase() : null;
+  if (email) {
+    const existing = await prisma.userCompany.findFirst({
+      where: { companyId: input.companyId, user: { email } },
+    });
+    if (existing) throw new Error("該使用者已是本公司的成員");
+  }
 
   const invitation = await prisma.invitation.create({
     data: {
-      email: input.email.toLowerCase(),
+      email, // null = 開放式自動 Token 邀請
       companyId: input.companyId,
       role: input.role,
       tokenHash: "pending", // 先佔位，簽完 token 再回填
@@ -82,7 +89,7 @@ export async function createInvitation(input: {
 
   const token = signInviteToken({
     id: invitation.id,
-    email: input.email.toLowerCase(),
+    email: email ?? "",
     exp: invitation.expiresAt.getTime(),
   });
   await prisma.invitation.update({
@@ -97,7 +104,7 @@ export async function createInvitation(input: {
       action: "INVITE_CREATE",
       entity: "Invitation",
       entityId: invitation.id,
-      details: { email: input.email, role: input.role },
+      details: email ? { email, role: input.role } : { email: null, open: true, role: input.role },
       ip: input.ip,
     },
   });
@@ -106,7 +113,16 @@ export async function createInvitation(input: {
 }
 
 export type InviteCheck =
-  | { ok: true; email: string; companyName: string; companyId: string; role: Role; userExists: boolean; invitationId: string }
+  | {
+      ok: true;
+      /** null = 開放式自動 Token（對方自己填電郵） */
+      email: string | null;
+      companyName: string;
+      companyId: string;
+      role: Role;
+      userExists: boolean;
+      invitationId: string;
+    }
   | { ok: false; reason: "INVALID" | "EXPIRED" | "ACCEPTED" };
 
 /** 驗證邀請（供 /invite/[token] 頁面與 accept API 使用） */
@@ -119,12 +135,28 @@ export async function checkInvitation(token: string): Promise<InviteCheck> {
     include: { company: { select: { name: true } } },
   });
   if (!invitation) return { ok: false, reason: "INVALID" };
-  if (payload.id !== invitation.id || payload.email.toLowerCase() !== invitation.email.toLowerCase()) {
+  if (
+    payload.id !== invitation.id ||
+    payload.email.toLowerCase() !== (invitation.email ?? "").toLowerCase()
+  ) {
     return { ok: false, reason: "INVALID" };
   }
   if (hashToken(token) !== invitation.tokenHash) return { ok: false, reason: "INVALID" };
   if (invitation.expiresAt.getTime() < Date.now()) return { ok: false, reason: "EXPIRED" };
   if (invitation.acceptedAt) return { ok: false, reason: "ACCEPTED" };
+
+  // 開放式邀請：唔按電郵查用戶，對方接受時自己填電郵
+  if (invitation.email === null) {
+    return {
+      ok: true,
+      email: null,
+      companyName: invitation.company.name,
+      companyId: invitation.companyId,
+      role: invitation.role,
+      userExists: false,
+      invitationId: invitation.id,
+    };
+  }
 
   const user = await prisma.user.findUnique({ where: { email: invitation.email } });
   return {
@@ -149,7 +181,10 @@ export async function acceptInvitation(
     const invitation = await tx.invitation.findUniqueOrThrow({
       where: { id: invitationId },
     });
-    if (!userEmail || invitation.email.toLowerCase() !== userEmail.toLowerCase()) {
+    // 開放式邀請（email === null）：接受者必須有電郵；指定電郵邀請：必須完全相符
+    if (invitation.email === null) {
+      if (!userEmail || !userEmail.trim()) throw new Error("邀請電郵不符");
+    } else if (!userEmail || invitation.email.toLowerCase() !== userEmail.toLowerCase()) {
       throw new Error("邀請電郵不符");
     }
     if (invitation.acceptedAt) throw new Error("邀請已被使用");
@@ -177,7 +212,7 @@ export async function acceptInvitation(
         action: "INVITE_ACCEPT",
         entity: "Invitation",
         entityId: invitationId,
-        details: { email: invitation.email, role: invitation.role },
+        details: { email: userEmail ?? invitation.email, role: invitation.role },
         ip,
       },
     });
