@@ -33,6 +33,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: "🎓 教育管理",
     items: [
+      { href: "/dashboard/course-tutor-board", label: "🧩 課程導師配搭表", icon: "table" },
       { href: "/dashboard/students", label: "🎓 學生管理", icon: "graduation" },
       { href: "/dashboard/tutors", label: "🧑‍🏫 導師管理", icon: "users" },
       { href: "/dashboard/courses", label: "📚 課程同班別", icon: "book" },

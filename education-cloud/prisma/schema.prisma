@@ -749,6 +749,7 @@ model Tutor {
   email      String?
   speciality String?
   status     String        @default("active")
+  sortOrder  Int           @default(0)
   company    Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
   classes    CourseClass[]
   createdAt  DateTime      @default(now())
@@ -774,6 +775,7 @@ model Course {
   defaultDiscountValue Decimal               @default(0) @db.Decimal(18, 2)
   revenueAccountCode   String                @default("4101")
   status               String                @default("active")
+  sortOrder            Int                   @default(0)
   company              Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
   classes              CourseClass[]
   enrollments          Enrollment[]
@@ -797,6 +799,7 @@ model CourseClass {
   startDate   DateTime?       @db.Date
   endDate     DateTime?       @db.Date
   status      String          @default("active")
+  sortOrder   Int             @default(0)
   company     Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
   course      Course          @relation(fields: [courseId], references: [id], onDelete: Restrict)
   tutor       Tutor?          @relation(fields: [tutorId], references: [id], onDelete: SetNull)

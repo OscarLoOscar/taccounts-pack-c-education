@@ -391,6 +391,7 @@ export async function createTutor(input: {
   const name = input.name.trim();
   if (!name) throw new EducationError("VALIDATION", "導師姓名必填");
   const tutorNo = await nextSequenceCode(input.companyId, "tutor", "TUT", 3);
+  const sortOrder = await nextSortOrder(prisma, "tutor", { companyId: input.companyId });
   const tutor = await prisma.tutor.create({
     data: {
       companyId: input.companyId,
@@ -399,6 +400,7 @@ export async function createTutor(input: {
       phone: input.phone?.trim() || null,
       email: input.email?.trim() || null,
       speciality: input.speciality?.trim() || null,
+      sortOrder,
     },
   });
   await prisma.auditLog.create({
@@ -415,7 +417,11 @@ export async function createTutor(input: {
 }
 
 export async function listTutors(companyId: string) {
-  return prisma.tutor.findMany({ where: { companyId }, orderBy: { tutorNo: "asc" } });
+  return prisma.tutor.findMany({
+    where: { companyId },
+    include: { _count: { select: { classes: true } } },
+    orderBy: [{ sortOrder: "asc" }, { tutorNo: "asc" }],
+  });
 }
 
 // ============================================================
@@ -480,6 +486,7 @@ export async function createCourse(input: CreateCourseInput) {
       defaultDiscountType: discountType,
       defaultDiscountValue: discountValue,
       revenueAccountCode,
+      sortOrder: await nextSortOrder(prisma, "course", { companyId: input.companyId }),
     },
   });
   await prisma.auditLog.create({
@@ -500,7 +507,7 @@ export async function listCourses(companyId: string) {
   return prisma.course.findMany({
     where: { companyId },
     include: { _count: { select: { classes: true, enrollments: true } } },
-    orderBy: { code: "asc" },
+    orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
   });
 }
 
@@ -576,6 +583,10 @@ export async function createCourseClass(input: {
       capacity: assertPositiveInt(input.capacity, "capacity"),
       startDate,
       endDate,
+      sortOrder: await nextSortOrder(prisma, "courseClass", {
+        companyId: input.companyId,
+        courseId: course.id,
+      }),
       schedules: {
         create: schedules.map((s) => ({
           companyId: input.companyId,
@@ -608,8 +619,233 @@ export async function listClasses(companyId: string, options: { courseId?: strin
       course: true,
       tutor: true,
       schedules: { orderBy: [{ weekday: "asc" }, { startTime: "asc" }] },
+      _count: { select: { enrollments: true } },
     },
-    orderBy: { code: "asc" },
+    orderBy: [{ sortOrder: "asc" }, { code: "asc" }],
+  });
+}
+
+// ============================================================
+// 課程導師排位（配搭表）：指派導師 + 拖拉排序
+// ============================================================
+
+async function nextSortOrder(
+  client: Pick<typeof prisma, "course" | "tutor" | "courseClass">,
+  model: "course" | "tutor" | "courseClass",
+  where: { companyId: string; courseId?: string },
+): Promise<number> {
+  const delegate = client[model] as unknown as {
+    findFirst: (args: unknown) => Promise<{ sortOrder: number } | null>;
+  };
+  const last = await delegate.findFirst({
+    where,
+    orderBy: { sortOrder: "desc" },
+    select: { sortOrder: true },
+  });
+  return (last?.sortOrder ?? 0) + 1;
+}
+
+function assertOrderIds(ids: string[]) {
+  if (ids.length === 0) throw new EducationError("VALIDATION", "排序清單不可為空");
+  if (ids.length > 2000) throw new EducationError("VALIDATION", "排序清單過長");
+  if (new Set(ids).size !== ids.length) throw new EducationError("VALIDATION", "排序清單有重複項目");
+}
+
+export async function assignTutorToClass(input: {
+  companyId: string;
+  userId: string;
+  classId: string;
+  tutorId: string | null;
+  ip?: string | null;
+}) {
+  const cls = await prisma.courseClass.findFirst({
+    where: { id: input.classId, companyId: input.companyId },
+    select: { id: true, code: true, name: true, tutorId: true },
+  });
+  if (!cls) throw new EducationError("NOT_FOUND", "找不到班別");
+  if (input.tutorId) {
+    const tutor = await prisma.tutor.findFirst({
+      where: { id: input.tutorId, companyId: input.companyId },
+      select: { id: true, name: true },
+    });
+    if (!tutor) throw new EducationError("NOT_FOUND", "找不到導師");
+  }
+  return prisma.$transaction(async (tx) => {
+    const updated = await tx.courseClass.update({
+      where: { id: cls.id },
+      data: { tutorId: input.tutorId },
+      include: { tutor: true, course: true, schedules: true },
+    });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_CLASS_ASSIGN_TUTOR",
+        entity: "CourseClass",
+        entityId: cls.id,
+        details: {
+          code: cls.code,
+          name: cls.name,
+          fromTutorId: cls.tutorId,
+          toTutorId: input.tutorId,
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return updated;
+  });
+}
+
+export async function assignTutorToCourse(input: {
+  companyId: string;
+  userId: string;
+  courseId: string;
+  tutorId: string | null;
+  ip?: string | null;
+}) {
+  const course = await prisma.course.findFirst({
+    where: { id: input.courseId, companyId: input.companyId },
+    select: { id: true, code: true, name: true },
+  });
+  if (!course) throw new EducationError("NOT_FOUND", "找不到課程");
+  if (input.tutorId) {
+    const tutor = await prisma.tutor.findFirst({
+      where: { id: input.tutorId, companyId: input.companyId },
+      select: { id: true },
+    });
+    if (!tutor) throw new EducationError("NOT_FOUND", "找不到導師");
+  }
+  return prisma.$transaction(async (tx) => {
+    const result = await tx.courseClass.updateMany({
+      where: { companyId: input.companyId, courseId: course.id },
+      data: { tutorId: input.tutorId },
+    });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_COURSE_ASSIGN_TUTOR",
+        entity: "Course",
+        entityId: course.id,
+        details: { code: course.code, name: course.name, tutorId: input.tutorId, classes: result.count },
+        ip: input.ip ?? null,
+      },
+    });
+    return { courseId: course.id, tutorId: input.tutorId, updatedClasses: result.count };
+  });
+}
+
+export async function reorderCourses(input: {
+  companyId: string;
+  userId: string;
+  ids: string[];
+  ip?: string | null;
+}) {
+  assertOrderIds(input.ids);
+  return prisma.$transaction(async (tx) => {
+    const owned = await tx.course.findMany({
+      where: { companyId: input.companyId, id: { in: input.ids } },
+      select: { id: true },
+    });
+    if (owned.length !== input.ids.length) {
+      throw new EducationError("NOT_FOUND", "排序清單包含不屬於此公司的課程");
+    }
+    for (let i = 0; i < input.ids.length; i += 1) {
+      await tx.course.update({
+        where: { id: input.ids[i] },
+        data: { sortOrder: i },
+      });
+    }
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_COURSE_REORDER",
+        entity: "Course",
+        entityId: input.ids[0],
+        details: { ids: input.ids },
+        ip: input.ip ?? null,
+      },
+    });
+    return { ids: input.ids };
+  });
+}
+
+export async function reorderTutors(input: {
+  companyId: string;
+  userId: string;
+  ids: string[];
+  ip?: string | null;
+}) {
+  assertOrderIds(input.ids);
+  return prisma.$transaction(async (tx) => {
+    const owned = await tx.tutor.findMany({
+      where: { companyId: input.companyId, id: { in: input.ids } },
+      select: { id: true },
+    });
+    if (owned.length !== input.ids.length) {
+      throw new EducationError("NOT_FOUND", "排序清單包含不屬於此公司的導師");
+    }
+    for (let i = 0; i < input.ids.length; i += 1) {
+      await tx.tutor.update({
+        where: { id: input.ids[i] },
+        data: { sortOrder: i },
+      });
+    }
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_TUTOR_REORDER",
+        entity: "Tutor",
+        entityId: input.ids[0],
+        details: { ids: input.ids },
+        ip: input.ip ?? null,
+      },
+    });
+    return { ids: input.ids };
+  });
+}
+
+export async function reorderClasses(input: {
+  companyId: string;
+  userId: string;
+  courseId: string;
+  ids: string[];
+  ip?: string | null;
+}) {
+  assertOrderIds(input.ids);
+  return prisma.$transaction(async (tx) => {
+    const course = await tx.course.findFirst({
+      where: { id: input.courseId, companyId: input.companyId },
+      select: { id: true },
+    });
+    if (!course) throw new EducationError("NOT_FOUND", "找不到課程");
+    const owned = await tx.courseClass.findMany({
+      where: { companyId: input.companyId, courseId: course.id, id: { in: input.ids } },
+      select: { id: true },
+    });
+    if (owned.length !== input.ids.length) {
+      throw new EducationError("NOT_FOUND", "排序清單包含不屬於此課程的班別");
+    }
+    for (let i = 0; i < input.ids.length; i += 1) {
+      await tx.courseClass.update({
+        where: { id: input.ids[i] },
+        data: { sortOrder: i },
+      });
+    }
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_CLASS_REORDER",
+        entity: "CourseClass",
+        entityId: input.ids[0],
+        details: { courseId: course.id, ids: input.ids },
+        ip: input.ip ?? null,
+      },
+    });
+    return { courseId: course.id, ids: input.ids };
   });
 }
 

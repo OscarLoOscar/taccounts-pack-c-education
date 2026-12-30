@@ -11,6 +11,8 @@ import { router } from "@/server/trpc/init";
 import { authed } from "@/server/trpc/procedures";
 import {
   EducationError,
+  assignTutorToClass,
+  assignTutorToCourse,
   attachTuitionReceiptInvoice,
   confirmTuitionReceipt,
   createCourse,
@@ -34,6 +36,9 @@ import {
   listTutors,
   recordAttendance,
   rejectTuitionReceipt,
+  reorderClasses,
+  reorderCourses,
+  reorderTutors,
   scheduleMakeup,
   updateMakeupStatus,
 } from "@/server/services/education";
@@ -127,6 +132,21 @@ export const educationRouter = router({
           mapError(e);
         }
       }),
+    reorder: authed
+      .input(z.object({ ids: z.array(z.string().min(1)).min(1).max(2000) }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await reorderTutors({
+            companyId,
+            userId: ctx.session.user.id,
+            ids: input.ids,
+            ip: ctx.ip,
+          });
+        } catch (e) {
+          mapError(e);
+        }
+      }),
   }),
 
   course: router({
@@ -160,6 +180,37 @@ export const educationRouter = router({
             ip: ctx.ip,
           });
           return { course };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    assignTutor: authed
+      .input(z.object({ courseId: z.string().min(1), tutorId: z.string().min(1).nullable() }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await assignTutorToCourse({
+            companyId,
+            userId: ctx.session.user.id,
+            courseId: input.courseId,
+            tutorId: input.tutorId,
+            ip: ctx.ip,
+          });
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    reorder: authed
+      .input(z.object({ ids: z.array(z.string().min(1)).min(1).max(2000) }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await reorderCourses({
+            companyId,
+            userId: ctx.session.user.id,
+            ids: input.ids,
+            ip: ctx.ip,
+          });
         } catch (e) {
           mapError(e);
         }
@@ -206,6 +257,45 @@ export const educationRouter = router({
             ip: ctx.ip,
           });
           return { class: courseClass };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    assignTutor: authed
+      .input(z.object({ classId: z.string().min(1), tutorId: z.string().min(1).nullable() }))
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return {
+            class: await assignTutorToClass({
+              companyId,
+              userId: ctx.session.user.id,
+              classId: input.classId,
+              tutorId: input.tutorId,
+              ip: ctx.ip,
+            }),
+          };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    reorder: authed
+      .input(
+        z.object({
+          courseId: z.string().min(1),
+          ids: z.array(z.string().min(1)).min(1).max(2000),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await reorderClasses({
+            companyId,
+            userId: ctx.session.user.id,
+            courseId: input.courseId,
+            ids: input.ids,
+            ip: ctx.ip,
+          });
         } catch (e) {
           mapError(e);
         }
