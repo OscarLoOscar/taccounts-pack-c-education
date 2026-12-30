@@ -3529,6 +3529,61 @@ export async function attachTuitionReceiptInvoice(input: {
   return formatReceipt(updated);
 }
 
+function tuitionReceiptSourceId(receiptId: string): string {
+  return `tuition-receipt:${receiptId}`;
+}
+
+async function lockTuitionInvoiceAndReceipt(
+  tx: Prisma.TransactionClient,
+  companyId: string,
+  invoiceId: string,
+  receiptId: string,
+) {
+  await tx.$queryRaw`SELECT id FROM tuition_invoices WHERE id = ${invoiceId} AND "companyId" = ${companyId} FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM tuition_receipts WHERE id = ${receiptId} AND "companyId" = ${companyId} FOR UPDATE`;
+}
+
+async function findTuitionReceiptDocument(
+  companyId: string,
+  receiptId: string,
+  tradeDocumentId?: string | null,
+) {
+  if (tradeDocumentId) {
+    const byId = await prisma.tradeDocument.findFirst({
+      where: { id: tradeDocumentId, companyId, docType: "RECEIPT" },
+    });
+    if (byId) return byId;
+  }
+  return prisma.tradeDocument.findFirst({
+    where: {
+      companyId,
+      docType: "RECEIPT",
+      sourceSystem: "education",
+      sourceId: tuitionReceiptSourceId(receiptId),
+    },
+    orderBy: { createdAt: "asc" },
+  });
+}
+
+async function claimedTuitionAmount(
+  tx: Prisma.TransactionClient,
+  companyId: string,
+  invoiceId: string,
+  receiptId: string,
+) {
+  const rows = await tx.tuitionReceipt.findMany({
+    where: {
+      companyId,
+      tuitionInvoiceId: invoiceId,
+      id: { not: receiptId },
+      status: { not: "REJECTED" },
+      OR: [{ status: "CONFIRMED" }, { tradeDocumentId: { not: null } }],
+    },
+    select: { amount: true },
+  });
+  return rows.reduce((sum, row) => sum.plus(row.amount), DECIMAL_ZERO);
+}
+
 export async function confirmTuitionReceipt(input: {
   companyId: string;
   userId: string;
@@ -3536,145 +3591,248 @@ export async function confirmTuitionReceipt(input: {
   bankAccountCode?: "1101" | "1102";
   ip?: string | null;
 }) {
-  const receipt = await prisma.tuitionReceipt.findFirst({
+  const preview = await prisma.tuitionReceipt.findFirst({
     where: { id: input.receiptId, companyId: input.companyId },
     include: RECEIPT_INCLUDE,
   });
-  if (!receipt) throw new EducationError("NOT_FOUND", "找不到收據");
-  if (receipt.status === "REJECTED") {
+  if (!preview) throw new EducationError("NOT_FOUND", "找不到收據");
+  if (preview.status === "REJECTED") {
     throw new EducationError("INVALID_STATUS", "收據已被拒絕");
   }
-  if (receipt.status === "CONFIRMED") {
-    return { alreadyConfirmed: true, receipt: formatReceipt(receipt) };
+  if (preview.status === "CONFIRMED") {
+    return { alreadyConfirmed: true, receipt: formatReceipt(preview) };
   }
-  if (!receipt.tuitionInvoice || !receipt.tuitionInvoice.tradeDocument) {
+  if (!preview.tuitionInvoice || !preview.tuitionInvoice.tradeDocument) {
     throw new EducationError("VALIDATION", "收據未配對學費單，請先配對");
   }
-  const invoice = receipt.tuitionInvoice;
-  const doc = invoice.tradeDocument!;
-  if (doc.status === "VOID") {
-    throw new EducationError("INVALID_STATUS", "學費單已作廢");
-  }
-  if (doc.status === "PAID" || invoice.status === "PAID") {
-    throw new EducationError("INVALID_STATUS", "學費單已付清");
-  }
-  if (receipt.amount.lte(0)) {
-    throw new EducationError("VALIDATION", "收據金額必須大於 0");
-  }
-  // 累計已收（其他已確認收據）→ 計算尚欠餘額；唔可以超額收款
-  const confirmedAgg = await prisma.tuitionReceipt.aggregate({
-    where: {
-      companyId: input.companyId,
-      tuitionInvoiceId: invoice.id,
-      status: "CONFIRMED",
-      id: { not: receipt.id },
-    },
-    _sum: { amount: true },
-  });
-  const alreadyPaid = confirmedAgg._sum.amount ?? DECIMAL_ZERO;
-  const remaining = invoice.total.minus(alreadyPaid);
-  if (remaining.lte(0)) {
-    throw new EducationError("INVALID_STATUS", "學費單已收足，不可再確認收據");
-  }
-  if (receipt.amount.gt(remaining)) {
-    throw new EducationError(
-      "VALIDATION",
-      `收據金額超過學費單尚欠餘額（尚欠 $${remaining.toFixed(2)}）`,
-    );
-  }
-  const paymentDate = receipt.paymentDate ?? new Date();
-  const issueDate = paymentDate.toISOString().slice(0, 10);
+
   try {
-    const receiptDoc = await createTradeDocument({
-      companyId: input.companyId,
-      userId: input.userId,
-      docType: "RECEIPT",
-      partyId: doc.partyId,
-      issueDate,
-      lines: [
-        {
-          description: `學費收據（沖銷 ${doc.docNo}）`,
-          qty: 1,
-          unitPrice: receipt.amount.toFixed(2),
-          amount: receipt.amount.toFixed(2),
-        },
-      ],
-      notes: `學費收據 ${doc.docNo}${receipt.payerName ? ` · ${receipt.payerName}` : ""}${receipt.bankRef ? ` · ${receipt.bankRef}` : ""}`,
-      sourceSystem: "education",
-      sourceId: `tuition-receipt:${receipt.id}`,
-      ip: input.ip ?? null,
-    });
-    const issued = await issueTradeDocument({
-      companyId: input.companyId,
-      userId: input.userId,
-      documentId: receiptDoc.id,
-      bankAccountCode: input.bankAccountCode ?? "1102",
-      applyToDocumentId: doc.id,
-      ip: input.ip ?? null,
-    });
-    // 累計已收 >= 總額 → PAID；否則 PARTIAL
-    const paidInFull = alreadyPaid.plus(receipt.amount).gte(invoice.total);
-    const updated = await prisma.$transaction(async (tx) => {
-      await tx.tuitionInvoice.update({
-        where: { id: invoice.id },
-        data: { status: paidInFull ? "PAID" : "PARTIAL" },
-      });
-      // 分期累計到足額時，issueTradeDocument 只比較單張收據金額，唔會自動轉 PAID；呢度補上
-      if (paidInFull) {
-        await tx.tradeDocument.updateMany({
-          where: { id: doc.id, status: { not: "VOID" } },
-          data: { status: "PAID" },
+    const claimed = await prisma.$transaction(
+      async (tx) => {
+        await lockTuitionInvoiceAndReceipt(
+          tx,
+          input.companyId,
+          preview.tuitionInvoice!.id,
+          preview.id,
+        );
+        const receipt = await tx.tuitionReceipt.findFirst({
+          where: { id: input.receiptId, companyId: input.companyId },
+          include: RECEIPT_INCLUDE,
         });
-      }
-      const row = await tx.tuitionReceipt.update({
-        where: { id: receipt.id },
-        data: {
-          status: "CONFIRMED",
-          tradeDocumentId: issued.document.id,
-          confirmedAt: new Date(),
-        },
+        if (!receipt) throw new EducationError("NOT_FOUND", "找不到收據");
+        if (receipt.status === "REJECTED") {
+          throw new EducationError("INVALID_STATUS", "收據已被拒絕");
+        }
+        if (receipt.status === "CONFIRMED") {
+          return { alreadyConfirmed: true as const, receipt };
+        }
+        if (!receipt.tuitionInvoice || !receipt.tuitionInvoice.tradeDocument) {
+          throw new EducationError("VALIDATION", "收據未配對學費單，請先配對");
+        }
+        const invoice = receipt.tuitionInvoice;
+        const doc = invoice.tradeDocument!;
+        if (doc.status === "VOID" || invoice.status === "VOID") {
+          throw new EducationError("INVALID_STATUS", "學費單已作廢");
+        }
+        if (receipt.amount.lte(0)) {
+          throw new EducationError("VALIDATION", "收據金額必須大於 0");
+        }
+
+        let receiptDoc = await findTuitionReceiptDocument(
+          input.companyId,
+          receipt.id,
+          receipt.tradeDocumentId,
+        );
+        const recoveringPosted =
+          Boolean(receiptDoc?.journalEntryId) || receiptDoc?.status === "ISSUED";
+        if (!recoveringPosted) {
+          const alreadyClaimed = await claimedTuitionAmount(
+            tx,
+            input.companyId,
+            invoice.id,
+            receipt.id,
+          );
+          const remaining = invoice.total.minus(alreadyClaimed);
+          if (remaining.lte(0)) {
+            throw new EducationError("INVALID_STATUS", "學費單已收足，不可再確認收據");
+          }
+          if (receipt.amount.gt(remaining)) {
+            throw new EducationError(
+              "VALIDATION",
+              `收據金額超過學費單尚欠餘額（尚欠 $${remaining.toFixed(2)}）`,
+            );
+          }
+        }
+
+        if (!receiptDoc) {
+          const paymentDate = receipt.paymentDate ?? new Date();
+          const issueDate = paymentDate.toISOString().slice(0, 10);
+          try {
+            receiptDoc = await createTradeDocument({
+              companyId: input.companyId,
+              userId: input.userId,
+              docType: "RECEIPT",
+              partyId: doc.partyId,
+              issueDate,
+              lines: [
+                {
+                  description: `學費收據（沖銷 ${doc.docNo}）`,
+                  qty: 1,
+                  unitPrice: receipt.amount.toFixed(2),
+                  amount: receipt.amount.toFixed(2),
+                },
+              ],
+              notes: `學費收據 ${doc.docNo}${receipt.payerName ? ` · ${receipt.payerName}` : ""}${receipt.bankRef ? ` · ${receipt.bankRef}` : ""}`,
+              sourceSystem: "education",
+              sourceId: tuitionReceiptSourceId(receipt.id),
+              ip: input.ip ?? null,
+            });
+          } catch (error) {
+            if (
+              error instanceof Prisma.PrismaClientKnownRequestError &&
+              error.code === "P2002"
+            ) {
+              receiptDoc = await findTuitionReceiptDocument(input.companyId, receipt.id);
+            } else {
+              throw error;
+            }
+          }
+        }
+        if (!receiptDoc) {
+          throw new EducationError("CONFLICT", "收據文件建立衝突，請重試");
+        }
+        await tx.tuitionReceipt.update({
+          where: { id: receipt.id },
+          data: { tradeDocumentId: receiptDoc.id },
+        });
+        return {
+          alreadyConfirmed: false as const,
+          receipt,
+          invoice,
+          invoiceDoc: doc,
+          receiptDoc,
+        };
+      },
+      { timeout: 20000 },
+    );
+
+    if (claimed.alreadyConfirmed) {
+      return { alreadyConfirmed: true, receipt: formatReceipt(claimed.receipt) };
+    }
+
+    let issued: Awaited<ReturnType<typeof issueTradeDocument>>;
+    try {
+      issued = await issueTradeDocument({
+        companyId: input.companyId,
+        userId: input.userId,
+        documentId: claimed.receiptDoc.id,
+        bankAccountCode: input.bankAccountCode ?? "1102",
+        applyToDocumentId: claimed.invoiceDoc.id,
+        ip: input.ip ?? null,
+      });
+    } catch (error) {
+      const raced = await prisma.tuitionReceipt.findFirst({
+        where: { id: claimed.receipt.id, companyId: input.companyId },
         include: RECEIPT_INCLUDE,
       });
-      await tx.auditLog.create({
-        data: {
-          companyId: input.companyId,
-          userId: input.userId,
-          action: "EDUCATION_TUITION_RECEIPT_CONFIRM",
-          entity: "TuitionReceipt",
-          entityId: receipt.id,
-          details: {
-            invoiceDocNo: doc.docNo,
-            receiptDocNo: issued.document.docNo,
-            amount: receipt.amount.toFixed(2),
-            invoiceStatus: paidInFull ? "PAID" : "PARTIAL",
-            alreadyPaid: alreadyPaid.toFixed(2),
-            remainingAfter: invoice.total.minus(alreadyPaid).minus(receipt.amount).toFixed(2),
-            journalEntryId: issued.journalEntryId,
-            journalEntryNo: issued.journalEntryNo,
-            pdfSha256: issued.sha256,
+      if (raced?.status === "CONFIRMED") {
+        return { alreadyConfirmed: true, receipt: formatReceipt(raced) };
+      }
+      throw error;
+    }
+
+    const marked = await prisma.$transaction(
+      async (tx) => {
+        await lockTuitionInvoiceAndReceipt(
+          tx,
+          input.companyId,
+          claimed.invoice.id,
+          claimed.receipt.id,
+        );
+        const fresh = await tx.tuitionReceipt.findFirst({
+          where: { id: claimed.receipt.id, companyId: input.companyId },
+          include: RECEIPT_INCLUDE,
+        });
+        if (!fresh) throw new EducationError("NOT_FOUND", "找不到收據");
+        if (fresh.status === "CONFIRMED") {
+          return { alreadyConfirmed: true as const, receipt: fresh, paidInFull: false };
+        }
+        const confirmedAgg = await tx.tuitionReceipt.aggregate({
+          where: {
+            companyId: input.companyId,
+            tuitionInvoiceId: claimed.invoice.id,
+            status: "CONFIRMED",
+            id: { not: fresh.id },
           },
-          ip: input.ip ?? null,
-        },
-      });
-      return row;
-    });
-    // 收據確認 → 通知學生＋家長（非阻塞）
+          _sum: { amount: true },
+        });
+        const alreadyPaid = confirmedAgg._sum.amount ?? DECIMAL_ZERO;
+        const paidInFull = alreadyPaid.plus(fresh.amount).gte(claimed.invoice.total);
+        await tx.tuitionInvoice.update({
+          where: { id: claimed.invoice.id },
+          data: { status: paidInFull ? "PAID" : "PARTIAL" },
+        });
+        if (paidInFull) {
+          await tx.tradeDocument.updateMany({
+            where: { id: claimed.invoiceDoc.id, status: { not: "VOID" } },
+            data: { status: "PAID" },
+          });
+        }
+        const row = await tx.tuitionReceipt.update({
+          where: { id: fresh.id },
+          data: {
+            status: "CONFIRMED",
+            tradeDocumentId: issued.document.id,
+            confirmedAt: new Date(),
+          },
+          include: RECEIPT_INCLUDE,
+        });
+        await tx.auditLog.create({
+          data: {
+            companyId: input.companyId,
+            userId: input.userId,
+            action: "EDUCATION_TUITION_RECEIPT_CONFIRM",
+            entity: "TuitionReceipt",
+            entityId: fresh.id,
+            details: {
+              invoiceDocNo: claimed.invoiceDoc.docNo,
+              receiptDocNo: issued.document.docNo,
+              amount: fresh.amount.toFixed(2),
+              invoiceStatus: paidInFull ? "PAID" : "PARTIAL",
+              alreadyPaid: alreadyPaid.toFixed(2),
+              remainingAfter: claimed.invoice.total.minus(alreadyPaid).minus(fresh.amount).toFixed(2),
+              journalEntryId: issued.journalEntryId,
+              journalEntryNo: issued.journalEntryNo,
+              pdfSha256: issued.sha256,
+            },
+            ip: input.ip ?? null,
+          },
+        });
+        return { alreadyConfirmed: false as const, receipt: row, paidInFull };
+      },
+      { timeout: 20000 },
+    );
+
+    if (marked.alreadyConfirmed) {
+      return { alreadyConfirmed: true, receipt: formatReceipt(marked.receipt) };
+    }
+
     let notifications: NotificationView[] = [];
     try {
       notifications = await notifyReceiptConfirmed({
         companyId: input.companyId,
         userId: input.userId,
-        receipt: updated,
+        receipt: marked.receipt,
         receiptDocNo: issued.document.docNo,
-        invoiceDocNo: doc.docNo,
-        paidInFull,
+        invoiceDocNo: claimed.invoiceDoc.docNo,
+        paidInFull: marked.paidInFull,
       });
     } catch (notifyError) {
       console.error("[education] 收據確認通知建立失敗（已忽略）", notifyError);
     }
     return {
       alreadyConfirmed: false,
-      receipt: formatReceipt(updated),
+      receipt: formatReceipt(marked.receipt),
       journalEntryId: issued.journalEntryId,
       journalEntryNo: issued.journalEntryNo,
       notifications,

@@ -150,13 +150,19 @@ async function replaySameReceiptRace() {
     });
     return {
       name: "same-receipt concurrent confirm",
-      settled: results.map((r) => r.status),
+      settled: results.map((r) =>
+        r.status === "fulfilled" ? "fulfilled" : `rejected:${(r.reason as Error).message}`,
+      ),
       receiptStatus: receipt.status,
       receiptDocs: docs,
       postedReceiptJournals: journals.length,
       bankDebit: bankDebit(journals).toFixed(2),
       invoiceTotal: fx.invoiceTotal,
-      bug: journals.length > 1 || docs > 1,
+      bug:
+        journals.length !== 1 ||
+        docs !== 1 ||
+        receipt.status !== "CONFIRMED" ||
+        results.some((r) => r.status !== "fulfilled"),
     };
   } finally {
     await cleanup(fx.companyId, fx.userId);
@@ -192,7 +198,11 @@ async function replayTwoReceiptRace() {
       postedReceiptJournals: journals.length,
       bankDebit: bankDebit(journals).toFixed(2),
       invoiceTotal: fx.invoiceTotal,
-      bug: bankDebit(journals).gt(fx.invoiceTotal) || confirmedSum.gt(fx.invoiceTotal),
+      bug:
+        bankDebit(journals).gt(fx.invoiceTotal) ||
+        confirmedSum.gt(fx.invoiceTotal) ||
+        confirmed.length !== 1 ||
+        journals.length !== 1,
     };
   } finally {
     await cleanup(fx.companyId, fx.userId);
@@ -262,8 +272,11 @@ async function replayCrashAfterPost(amount: string, period: string) {
       bankDebit: bankDebit(journals).toFixed(2),
       invoiceTotal: fx.invoiceTotal,
       bug:
-        journalsAfterCrash.length >= 1 &&
-        (mid.status !== "CONFIRMED" || journals.length > 1 || retry.startsWith("rejected:")),
+        journalsAfterCrash.length !== 1 ||
+        journals.length !== 1 ||
+        docs !== 1 ||
+        after.status !== "CONFIRMED" ||
+        retry !== "confirmed-again",
     };
   } finally {
     await cleanup(fx.companyId, fx.userId);
@@ -373,8 +386,8 @@ async function main() {
     report.twoReceiptRace.bugs > 0 ||
     crashPartial.bug ||
     crashFull.bug;
-  if (!found) {
-    console.error("NO BUG REPRODUCED — model may be wrong, or the race did not fire");
+  if (found) {
+    console.error("CONFIRM INVARIANT FAILED");
     process.exitCode = 2;
   }
 }

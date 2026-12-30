@@ -1,7 +1,5 @@
 ---------------------------- MODULE MCFullCrash ----------------------------
-(* Full-amount receipt: posting marks the invoice TradeDocument PAID
-   before the tuition receipt is CONFIRMED. A crash then retry is rejected
-   as already paid, leaving an orphan journal. *)
+(* Full-amount receipt crash/retry: recover even if the invoice is already PAID. *)
 Workers == {"w1"}
 Receipts == {"r1"}
 Target == [w1 |-> "r1"]
@@ -11,8 +9,8 @@ AllowCrash == TRUE
 MaxStarts == 2
 
 VARIABLES
-  pc, seenStatus, seenDocPaid, seenInvPaid, alreadyPaid, starts,
-  receiptStatus, invoiceStatus, invoiceDocPaid, createdDocs, posted
+  pc, starts, lockHolder, receiptStatus, claimed, invoiceStatus,
+  createdDocs, posted
 
 INSTANCE TuitionReceiptConfirm
 =============================================================================

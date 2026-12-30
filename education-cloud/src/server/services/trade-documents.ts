@@ -824,10 +824,10 @@ async function postOrReuse(input: {
     });
     return { entryId: result.entryId, entryNo: result.entryNo, hash: result.hash, duplicate: false };
   } catch (e) {
-    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
-      const raced = await findExistingEntry(input.companyId, sourceEntryId);
-      if (raced) return { ...raced, duplicate: true };
-    }
+    // postEntry retries P2002 and then throws CHAIN_CONFLICT, so a concurrent
+    // winner is recovered by sourceEntryId rather than by the raw Prisma code.
+    const raced = await findExistingEntry(input.companyId, sourceEntryId);
+    if (raced) return { ...raced, duplicate: true };
     mapPostingError(e);
   }
 }

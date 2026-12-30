@@ -1,6 +1,5 @@
 ---------------------------- MODULE MCRetryAfterPost ----------------------------
-(* Partial receipt: issueTradeDocument does not mark the invoice PAID,
-   so a retry after crash can post a second journal. *)
+(* Partial receipt crash/retry: reuse the same document and journal. *)
 Workers == {"w1"}
 Receipts == {"r1"}
 Target == [w1 |-> "r1"]
@@ -10,8 +9,8 @@ AllowCrash == TRUE
 MaxStarts == 2
 
 VARIABLES
-  pc, seenStatus, seenDocPaid, seenInvPaid, alreadyPaid, starts,
-  receiptStatus, invoiceStatus, invoiceDocPaid, createdDocs, posted
+  pc, starts, lockHolder, receiptStatus, claimed, invoiceStatus,
+  createdDocs, posted
 
 INSTANCE TuitionReceiptConfirm
 =============================================================================

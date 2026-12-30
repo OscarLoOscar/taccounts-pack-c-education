@@ -8,8 +8,8 @@ AllowCrash == FALSE
 MaxStarts == 1
 
 VARIABLES
-  pc, seenStatus, seenDocPaid, seenInvPaid, alreadyPaid, starts,
-  receiptStatus, invoiceStatus, invoiceDocPaid, createdDocs, posted
+  pc, starts, lockHolder, receiptStatus, claimed, invoiceStatus,
+  createdDocs, posted
 
 INSTANCE TuitionReceiptConfirm
 =============================================================================

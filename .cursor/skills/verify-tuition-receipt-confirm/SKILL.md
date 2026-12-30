@@ -7,29 +7,26 @@ description: "Model-check education-cloud confirmTuitionReceipt for double-post,
 
 `confirmTuitionReceipt` must post each tuition receipt at most once, and posted receipt amounts must never exceed the tuition invoice total. A break double-counts bank deposits and AR credits.
 
-This skill checks that promise with a TLA+ model of the real confirm steps, then replays every counterexample on Postgres.
+This skill checks that promise with a TLA+ model of the real confirm steps, then replays concurrent confirm and crash-retry on Postgres.
 
 ## When a change touches this check
 
 Re-run this skill if the diff touches any of:
 
-- `education-cloud/src/server/services/education.ts` — `confirmTuitionReceipt`, `refundTuitionReceipt`, `voidTuitionInvoice`, `computeInvoiceStatusFromReceipts`
+- `education-cloud/src/server/services/education.ts` — `confirmTuitionReceipt`, `lockTuitionInvoiceAndReceipt`, `claimedTuitionAmount`, `findTuitionReceiptDocument`, `refundTuitionReceipt`, `voidTuitionInvoice`
 - `education-cloud/src/server/services/trade-documents.ts` — `createTradeDocument`, `issueTradeDocument`, `postOrReuse`
 - `education-cloud/src/server/services/posting.ts` — `postEntry`
-- `education-cloud/prisma/schema.prisma` — `TuitionReceipt`, `TuitionInvoice`, `TradeDocument`, `JournalEntry` (`@@unique([companyId, sourceEntryId])`)
+- `education-cloud/prisma/schema.prisma` — `TuitionReceipt`, `TuitionInvoice`, `TradeDocument`, `JournalEntry`
+- `education-cloud/prisma/migrations/20261230140000_tuition_receipt_source_unique/`
 
-Covered functions, last confirmed against product commit `d36223fac25dd77822960fbe3801a79dabeab577`:
+Covered functions, last confirmed against the confirm-lock fix on this branch:
 
 | Model action | Code |
 |---|---|
-| `ReadReceipt` | `confirmTuitionReceipt` loads the receipt; `CONFIRMED` returns `alreadyConfirmed` |
-| `CheckPaid` | rejects when invoice TradeDocument or TuitionInvoice status is `PAID` |
-| `Aggregate` | sums other `CONFIRMED` receipts on the same invoice |
-| `CheckRemaining` | rejects amount greater than remaining |
-| `CreateDoc` | `createTradeDocument` always inserts a new RECEIPT; `sourceId` is `tuition-receipt:<id>` and is **not** unique |
-| `Post` | `issueTradeDocument` → `postOrReuse` with `sourceEntryId` `tdoc:receipt:<new doc id>`; full-amount receipt marks the invoice document `PAID` |
-| `Mark` | transaction sets receipt `CONFIRMED` and invoice `PARTIAL`/`PAID` |
-| `Crash` | process dies after `Post` and before `Mark`; clerk retries confirm |
+| `Claim` | locked transaction: `FOR UPDATE` on `tuition_invoices` and `tuition_receipts`; remaining counts other `CONFIRMED` receipts plus receipts that already have `tradeDocumentId`; find or create RECEIPT with `sourceId` `tuition-receipt:<id>` |
+| `Post` | `issueTradeDocument` → `postOrReuse`; concurrent `sourceEntryId` conflict reuses the existing journal |
+| `Mark` | locked transaction sets receipt `CONFIRMED` and invoice `PARTIAL`/`PAID`; already `CONFIRMED` is a no-op |
+| `Crash` | process dies after `Post` and before `Mark`; retry reuses the same document and journal, then marks `CONFIRMED` |
 
 Move the sync commit forward only after you confirm the model still matches those functions at the new commit.
 
@@ -38,7 +35,8 @@ Move the sync commit forward only after you confirm the model still matches thos
 1. **At most one journal per tuition receipt.** Harm: the same parent payment is booked twice.
 2. **Posted receipt journals never exceed the invoice total.** Harm: AR is over-credited and the invoice looks overpaid.
 3. **A confirmed receipt has exactly one post.** Harm: the receipt row and the ledger disagree.
-4. **No orphan post.** If confirm has finished or crashed back to idle, a posted receipt is `CONFIRMED`. Harm: money is in the ledger while the receipt stays pending.
+4. **No orphan post after confirm finishes.** Harm: money is in the ledger while the receipt stays pending.
+5. **At most one RECEIPT document per tuition receipt.**
 
 ## How to run
 
@@ -64,37 +62,35 @@ Read every TLC result with the pstack `/statechart` skill. Work in a scratch fol
 
 ## How to read a result
 
-- **Sequential must pass.** One clerk, one full receipt, no crash. If it fails, the model drifted or sequential confirm is broken.
-- **SameReceipt / TwoReceipts / RetryAfterPost / FullCrash currently fail** on product commit `d36223fac25dd77822960fbe3801a79dabeab577`. Those failures are bugs in `confirmTuitionReceipt`, not modeling errors, because `replay.ts` reproduced them on Postgres.
-- If a previously failing config **passes**, do not celebrate yet. Either the bug was fixed, or the model/property was weakened. Re-read the covered functions, replay on real code, and only then update the findings in this skill.
+- **Every TLC config must pass.** If one fails, either the model drifted or confirm is broken again.
+- Replay must also pass: concurrent confirm of the same receipt posts once; two concurrent $600 receipts on a $1000 invoice confirm only one; crash after post then retry confirms without a second journal.
 - If TLC fails and `replay.ts` cannot reproduce the path, the model is wrong. Fix the model, not the product, unless the user asked for a product fix.
 - Sequential real-code guards in `replay.ts` (`VERIFY_MODE=sequential`) must hold: second confirm of the same receipt is idempotent; a second sequential $600 receipt on a $1000 invoice is rejected.
 
-## Current findings (do not weaken the model to hide these)
+## Current findings
 
-On `d36223fac25dd77822960fbe3801a79dabeab577`, `confirmTuitionReceipt` is check-then-act with no row lock and no unique receipt-document key.
+The earlier check-then-act bugs are fixed on this branch:
 
-1. **Same receipt, two concurrent confirms.** Both reads see `PENDING`. Both create a RECEIPT document. Both post Dr 1102 / Cr 1120. Replay: 6/6 trials posted **two** journals, bank debit **2000.00** on a **1000.00** invoice, receipt left `CONFIRMED`.
-2. **Two $600 receipts, concurrent confirm, $1000 invoice.** Both aggregates see remaining 1000. Both post. Replay: 6/6 trials confirmed sum **1200.00**, bank debit **1200.00**, invoice status `PARTIAL`.
-3. **Crash after post, partial $400 receipt, retry.** First post succeeds, receipt stays `PENDING`. Retry creates a second document and posts again. Replay: two journals, bank debit **800.00**, receipt then `CONFIRMED`.
-4. **Crash after post, full $1000 receipt, retry.** `issueTradeDocument` already marked the invoice document `PAID`. Retry throws `學費單已付清`. Replay: one journal for **1000.00**, receipt stays `PENDING`.
-
-Why: `createTradeDocument` does not reuse `sourceId`; journal idempotency is per trade-document id (`tdoc:receipt:<doc.id>`), not per tuition receipt; remaining-balance and `PAID` checks run before any lock; `Mark` is a later transaction.
+- invoice/receipt `FOR UPDATE` claim
+- remaining balance counts claimed receipts
+- one RECEIPT document per `tuition-receipt:<id>` (partial unique index)
+- crash retry reuses that document and journal
+- `postOrReuse` recovers a concurrent `sourceEntryId` winner even after `postEntry` turns P2002 into `CHAIN_CONFLICT`
 
 ## Bounds and assumptions
 
 - One company, one invoice, one or two receipts, one or two confirm workers.
 - Amounts are the constants in each `MC*.tla` (1000/1000, 600+600, 400, 1000).
-- `postEntry` itself is treated as atomic and serialized; the race is above it.
+- `Claim` is one locked transaction. `postEntry` is treated as atomic.
 - Crash is modeled only between `Post` and `Mark`.
 - OCR matching, PDF bytes, notifications, refunds, voids, and WhatsApp/bot confirm are out of scope.
 - education-bot `confirmTuitionReceipt` is a different code path and is not covered.
 
 ## If you change the covered code
 
-1. Update `TuitionReceiptConfirm.tla` from the new code before rerunning. Keep one await as one action.
+1. Update `TuitionReceiptConfirm.tla` from the new code before rerunning. Keep one await as one action, except the claim transaction, which is one locked step in the code.
 2. Do not drop an invariant to make TLC pass.
-3. Replay every counterexample with `replay.ts`.
+3. Replay with `replay.ts`.
 4. Break the property on purpose (for example comment out the remaining-balance check), confirm Sequential real-code replay fails, then drop the scratch change.
 5. Update the coverage table and sync commit only after the model matches the code again.
 
