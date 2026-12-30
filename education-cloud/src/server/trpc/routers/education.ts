@@ -18,10 +18,12 @@ import {
   createClassSchedule,
   createCourse,
   createCourseClass,
+  createExtraSession,
   createStudent,
   createTuitionReceipt,
   createTutor,
   deleteClassSchedule,
+  deleteExtraSession,
   enrollStudent,
   generateParentStatementPdf,
   generateTimetablePdf,
@@ -30,6 +32,8 @@ import {
   listClasses,
   listCourses,
   listEnrollments,
+  listExtraSessions,
+  listScheduleExceptions,
   listMakeups,
   listParties,
   listStudents,
@@ -38,12 +42,16 @@ import {
   listTutors,
   recordAttendance,
   rejectTuitionReceipt,
+  removeScheduleException,
   reorderClasses,
   reorderCourses,
   reorderTutors,
   scheduleMakeup,
   updateClassSchedule,
+  updateExtraSession,
   updateMakeupStatus,
+  updateScheduleException,
+  upsertScheduleException,
 } from "@/server/services/education";
 
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "日期格式應為 YYYY-MM-DD");
@@ -227,7 +235,12 @@ export const educationRouter = router({
       .input(z.object({ courseId: z.string().optional() }).optional())
       .query(async ({ ctx, input }) => {
         const companyId = requireCompany(ctx.session.activeCompanyId);
-        return { classes: await listClasses(companyId, input ?? {}) };
+        const [classes, exceptions, extraSessions] = await Promise.all([
+          listClasses(companyId, input ?? {}),
+          listScheduleExceptions(companyId),
+          listExtraSessions(companyId),
+        ]);
+        return { classes, exceptions, extraSessions };
       }),
     create: authed
       .input(
@@ -376,6 +389,135 @@ export const educationRouter = router({
           mapError(e);
         }
       }),
+  }),
+
+  /** 月曆單日堂：循環堂例外（拖日／改時間／取消）＋ 單日落堂（複製貼上／新增） */
+  calendar: router({
+    exception: router({
+      upsert: authed
+        .input(
+          z.object({
+            scheduleId: z.string().min(1),
+            originalDate: DATE,
+            newDate: DATE.nullable(),
+            newStartTime: TIME.nullable().optional(),
+            newEndTime: TIME.nullable().optional(),
+            note: z.string().max(200).nullable().optional(),
+          }),
+        )
+        .mutation(async ({ ctx, input }) => {
+          const companyId = requireCompany(ctx.session.activeCompanyId);
+          try {
+            return await upsertScheduleException({
+              companyId,
+              userId: ctx.session.user.id,
+              ...input,
+              ip: ctx.ip,
+            });
+          } catch (e) {
+            mapError(e);
+          }
+        }),
+      update: authed
+        .input(
+          z.object({
+            id: z.string().min(1),
+            newDate: DATE.nullable(),
+            newStartTime: TIME.nullable().optional(),
+            newEndTime: TIME.nullable().optional(),
+          }),
+        )
+        .mutation(async ({ ctx, input }) => {
+          const companyId = requireCompany(ctx.session.activeCompanyId);
+          try {
+            return await updateScheduleException({
+              companyId,
+              userId: ctx.session.user.id,
+              ...input,
+              ip: ctx.ip,
+            });
+          } catch (e) {
+            mapError(e);
+          }
+        }),
+      remove: authed
+        .input(z.object({ id: z.string().min(1) }))
+        .mutation(async ({ ctx, input }) => {
+          const companyId = requireCompany(ctx.session.activeCompanyId);
+          try {
+            return await removeScheduleException({
+              companyId,
+              userId: ctx.session.user.id,
+              id: input.id,
+              ip: ctx.ip,
+            });
+          } catch (e) {
+            mapError(e);
+          }
+        }),
+    }),
+    extra: router({
+      create: authed
+        .input(
+          z.object({
+            classId: z.string().min(1),
+            date: DATE,
+            startTime: TIME,
+            endTime: TIME,
+            note: z.string().max(200).nullable().optional(),
+          }),
+        )
+        .mutation(async ({ ctx, input }) => {
+          const companyId = requireCompany(ctx.session.activeCompanyId);
+          try {
+            return await createExtraSession({
+              companyId,
+              userId: ctx.session.user.id,
+              ...input,
+              ip: ctx.ip,
+            });
+          } catch (e) {
+            mapError(e);
+          }
+        }),
+      update: authed
+        .input(
+          z.object({
+            id: z.string().min(1),
+            date: DATE,
+            startTime: TIME,
+            endTime: TIME,
+          }),
+        )
+        .mutation(async ({ ctx, input }) => {
+          const companyId = requireCompany(ctx.session.activeCompanyId);
+          try {
+            return await updateExtraSession({
+              companyId,
+              userId: ctx.session.user.id,
+              ...input,
+              ip: ctx.ip,
+            });
+          } catch (e) {
+            mapError(e);
+          }
+        }),
+      delete: authed
+        .input(z.object({ id: z.string().min(1) }))
+        .mutation(async ({ ctx, input }) => {
+          const companyId = requireCompany(ctx.session.activeCompanyId);
+          try {
+            return await deleteExtraSession({
+              companyId,
+              userId: ctx.session.user.id,
+              id: input.id,
+              ip: ctx.ip,
+            });
+          } catch (e) {
+            mapError(e);
+          }
+        }),
+    }),
   }),
 
   enrollment: router({

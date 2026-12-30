@@ -154,18 +154,20 @@ model Company {
   installmentItems     InstallmentItem[]
 
   // Pack C — 教育／課程管理
-  students          Student[]
-  guardians         Guardian[]
-  studentGuardians  StudentGuardian[]
-  tutors            Tutor[]
-  courses           Course[]
-  courseClasses     CourseClass[]
-  classSchedules    ClassSchedule[]
-  enrollments       Enrollment[]
-  tuitionInvoices   TuitionInvoice[]
-  tuitionReceipts   TuitionReceipt[]
-  attendanceRecords AttendanceRecord[]
-  makeupLessons     MakeupLesson[]
+  students           Student[]
+  guardians          Guardian[]
+  studentGuardians   StudentGuardian[]
+  tutors             Tutor[]
+  courses            Course[]
+  courseClasses      CourseClass[]
+  classSchedules     ClassSchedule[]
+  enrollments        Enrollment[]
+  tuitionInvoices    TuitionInvoice[]
+  tuitionReceipts    TuitionReceipt[]
+  attendanceRecords  AttendanceRecord[]
+  makeupLessons      MakeupLesson[]
+  scheduleExceptions ScheduleException[]
+  extraSessions      ExtraSession[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -788,25 +790,26 @@ model Course {
 }
 
 model CourseClass {
-  id          String          @id @default(cuid())
-  companyId   String
-  courseId    String
-  code        String
-  name        String
-  tutorId     String?
-  room        String?
-  capacity    Int?
-  startDate   DateTime?       @db.Date
-  endDate     DateTime?       @db.Date
-  status      String          @default("active")
-  sortOrder   Int             @default(0)
-  company     Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  course      Course          @relation(fields: [courseId], references: [id], onDelete: Restrict)
-  tutor       Tutor?          @relation(fields: [tutorId], references: [id], onDelete: SetNull)
-  schedules   ClassSchedule[]
-  enrollments Enrollment[]
-  createdAt   DateTime        @default(now())
-  updatedAt   DateTime        @updatedAt
+  id            String          @id @default(cuid())
+  companyId     String
+  courseId      String
+  code          String
+  name          String
+  tutorId       String?
+  room          String?
+  capacity      Int?
+  startDate     DateTime?       @db.Date
+  endDate       DateTime?       @db.Date
+  status        String          @default("active")
+  sortOrder     Int             @default(0)
+  company       Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  course        Course          @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  tutor         Tutor?          @relation(fields: [tutorId], references: [id], onDelete: SetNull)
+  schedules     ClassSchedule[]
+  extraSessions ExtraSession[]
+  enrollments   Enrollment[]
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
 
   @@unique([companyId, code])
   @@index([companyId])
@@ -815,15 +818,16 @@ model CourseClass {
 }
 
 model ClassSchedule {
-  id          String      @id @default(cuid())
+  id          String              @id @default(cuid())
   companyId   String
   classId     String
   weekday     Int
   startTime   String
   endTime     String
-  company     Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  courseClass CourseClass @relation(fields: [classId], references: [id], onDelete: Cascade)
-  createdAt   DateTime    @default(now())
+  company     Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  courseClass CourseClass         @relation(fields: [classId], references: [id], onDelete: Cascade)
+  exceptions  ScheduleException[]
+  createdAt   DateTime            @default(now())
 
   @@index([companyId])
   @@index([classId])
@@ -966,4 +970,49 @@ model MakeupLesson {
 
   @@index([companyId])
   @@map("makeup_lessons")
+}
+
+// ---------- 月曆：單日例外／單日落堂 ----------
+
+/// 某個循環堂喺 originalDate 嗰日嘅例外：
+///  - newDate = null → 嗰日取消（skip）
+///  - newDate = 另一日 → 嗰日嘅堂搬去 newDate（可選 newStartTime/newEndTime 改時間）
+///  - newDate = originalDate + 時間 → 只改嗰日時間
+model ScheduleException {
+  id           String        @id @default(cuid())
+  companyId    String
+  scheduleId   String
+  originalDate DateTime      @db.Date
+  newDate      DateTime?     @db.Date
+  newStartTime String?
+  newEndTime   String?
+  note         String?
+  company      Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  schedule     ClassSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@unique([scheduleId, originalDate])
+  @@index([companyId, originalDate])
+  @@index([companyId, newDate])
+  @@map("schedule_exceptions")
+}
+
+/// 單日落堂（複製貼上／撳空白位新增）：只喺 date 嗰日出現，唔屬於循環時間表
+model ExtraSession {
+  id        String      @id @default(cuid())
+  companyId String
+  classId   String
+  date      DateTime    @db.Date
+  startTime String
+  endTime   String
+  note      String?
+  company   Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  class     CourseClass @relation(fields: [classId], references: [id], onDelete: Cascade)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  @@index([companyId, date])
+  @@index([classId, date])
+  @@map("extra_sessions")
 }

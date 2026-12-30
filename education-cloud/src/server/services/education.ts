@@ -844,6 +844,702 @@ export async function deleteClassSchedule(input: {
 }
 
 // ============================================================
+// 月曆單日堂：循環堂例外（ScheduleException）＋ 單日落堂（ExtraSession）
+//  - 每個日期嘅堂獨立：拖日／改時間／刪除只影響嗰一日
+//  - 衝突檢查以「嗰日實際出現嘅堂」為準（循環堂、例外堂、單日落堂）
+// ============================================================
+
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const calendarClassSelect = {
+  id: true,
+  name: true,
+  status: true,
+  startDate: true,
+  endDate: true,
+  tutorId: true,
+  tutor: { select: { name: true } },
+} satisfies Prisma.CourseClassSelect;
+
+function parseDateKey(value: string, field: string): Date {
+  if (!DATE_KEY_RE.test(value)) {
+    throw new EducationError("VALIDATION", `${field} 格式應為 YYYY-MM-DD`);
+  }
+  const date = new Date(`${value}T00:00:00.000Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+    throw new EducationError("VALIDATION", `${field} 不是有效日期`);
+  }
+  return date;
+}
+
+function dateKeyOf(value: Date): string {
+  return value.toISOString().slice(0, 10);
+}
+
+function assertSlotTimes(startTime: string, endTime: string): void {
+  if (!TIME_RE.test(startTime) || !TIME_RE.test(endTime)) {
+    throw new EducationError("VALIDATION", "時間格式必須為 HH:MM");
+  }
+  if (endTime <= startTime) {
+    throw new EducationError("VALIDATION", "結束時間必須遲過開始時間");
+  }
+}
+
+function isClassActiveOnDate(
+  cls: { status: string | null; startDate: Date | null; endDate: Date | null },
+  dateKey: string,
+): boolean {
+  if (cls.status != null && cls.status.toLowerCase() !== "active") return false;
+  if (cls.startDate && dateKey < dateKeyOf(cls.startDate)) return false;
+  if (cls.endDate && dateKey > dateKeyOf(cls.endDate)) return false;
+  return true;
+}
+
+type DayOccupant = {
+  key: string;
+  classId: string;
+  className: string;
+  tutorId: string | null;
+  tutorName: string | null;
+  startTime: string;
+  endTime: string;
+};
+
+/** 嗰日實際會出現嘅所有堂（用嚟做衝突檢查） */
+async function collectDayOccupants(
+  tx: Prisma.TransactionClient,
+  companyId: string,
+  date: Date,
+): Promise<DayOccupant[]> {
+  const dateKey = dateKeyOf(date);
+  const weekday = date.getUTCDay();
+  const [schedules, exceptions, extras] = await Promise.all([
+    tx.classSchedule.findMany({
+      where: { companyId, weekday },
+      include: { courseClass: { select: calendarClassSelect } },
+    }),
+    tx.scheduleException.findMany({
+      where: { companyId, OR: [{ originalDate: date }, { newDate: date }] },
+      include: {
+        schedule: { include: { courseClass: { select: calendarClassSelect } } },
+      },
+    }),
+    tx.extraSession.findMany({
+      where: { companyId, date },
+      include: { class: { select: calendarClassSelect } },
+    }),
+  ]);
+
+  const occupants: DayOccupant[] = [];
+  const exceptionBySchedule = new Map<string, (typeof exceptions)[number]>();
+  for (const ex of exceptions) {
+    if (dateKeyOf(ex.originalDate) === dateKey) {
+      exceptionBySchedule.set(ex.scheduleId, ex);
+    }
+  }
+
+  // 循環堂（扣走有例外嘅原定日子）
+  for (const s of schedules) {
+    const cls = s.courseClass;
+    if (!isClassActiveOnDate(cls, dateKey)) continue;
+    const ex = exceptionBySchedule.get(s.id);
+    if (ex) {
+      if (ex.newDate == null) continue; // 嗰日取消
+      if (dateKeyOf(ex.newDate) !== dateKey) continue; // 搬走咗
+      occupants.push({
+        key: `exception:${ex.id}`,
+        classId: cls.id,
+        className: cls.name,
+        tutorId: cls.tutorId,
+        tutorName: cls.tutor?.name ?? null,
+        startTime: ex.newStartTime ?? s.startTime,
+        endTime: ex.newEndTime ?? s.endTime,
+      });
+    } else {
+      occupants.push({
+        key: `schedule:${s.id}:${dateKey}`,
+        classId: cls.id,
+        className: cls.name,
+        tutorId: cls.tutorId,
+        tutorName: cls.tutor?.name ?? null,
+        startTime: s.startTime,
+        endTime: s.endTime,
+      });
+    }
+  }
+
+  // 由其他日子搬入嚟嘅例外
+  for (const ex of exceptions) {
+    if (ex.newDate == null) continue;
+    if (dateKeyOf(ex.newDate) !== dateKey) continue;
+    if (dateKeyOf(ex.originalDate) === dateKey) continue; // 上面已計
+    const s = ex.schedule;
+    const cls = s.courseClass;
+    occupants.push({
+      key: `exception:${ex.id}`,
+      classId: cls.id,
+      className: cls.name,
+      tutorId: cls.tutorId,
+      tutorName: cls.tutor?.name ?? null,
+      startTime: ex.newStartTime ?? s.startTime,
+      endTime: ex.newEndTime ?? s.endTime,
+    });
+  }
+
+  // 單日落堂
+  for (const extra of extras) {
+    const cls = extra.class;
+    if (!isClassActiveOnDate(cls, dateKey)) continue;
+    occupants.push({
+      key: `extra:${extra.id}`,
+      classId: cls.id,
+      className: cls.name,
+      tutorId: cls.tutorId,
+      tutorName: cls.tutor?.name ?? null,
+      startTime: extra.startTime,
+      endTime: extra.endTime,
+    });
+  }
+  return occupants;
+}
+
+/** 檢查某日某一節有冇同班別／同導師撞時間 */
+async function assertDaySlotFree(
+  tx: Prisma.TransactionClient,
+  args: {
+    companyId: string;
+    classId: string;
+    tutorId: string | null;
+    tutorName: string | null;
+    date: Date;
+    startTime: string;
+    endTime: string;
+    excludeKeys?: string[];
+  },
+): Promise<void> {
+  const occupants = await collectDayOccupants(tx, args.companyId, args.date);
+  const exclude = new Set(args.excludeKeys ?? []);
+  const hits = occupants.filter(
+    (o) => !exclude.has(o.key) && o.startTime < args.endTime && o.endTime > args.startTime,
+  );
+  const messages: string[] = [];
+  const dateKey = dateKeyOf(args.date);
+  const sameClass = hits.find((o) => o.classId === args.classId);
+  if (sameClass) {
+    messages.push(
+      `班別「${sameClass.className}」${dateKey} ${sameClass.startTime}–${sameClass.endTime} 已經有堂`,
+    );
+  }
+  if (args.tutorId) {
+    const tutorHit = hits.find((o) => o.classId !== args.classId && o.tutorId === args.tutorId);
+    if (tutorHit) {
+      messages.push(
+        `導師 ${args.tutorName ?? ""} ${dateKey} ${tutorHit.startTime}–${tutorHit.endTime} 已經有堂（${tutorHit.className}）`,
+      );
+    }
+  }
+  if (messages.length > 0) {
+    throw new EducationError("CONFLICT", `時間撞咗：${messages.join("；")}`);
+  }
+}
+
+export async function listScheduleExceptions(companyId: string) {
+  return prisma.scheduleException.findMany({
+    where: { companyId },
+    orderBy: [{ originalDate: "asc" }, { createdAt: "asc" }],
+  });
+}
+
+export async function listExtraSessions(companyId: string) {
+  return prisma.extraSession.findMany({
+    where: { companyId },
+    orderBy: [{ date: "asc" }, { startTime: "asc" }],
+  });
+}
+
+/**
+ * 建立／更新循環堂喺 originalDate 嘅例外：
+ *  - newDate = null → 取消嗰日（newDate=null 存入 DB）
+ *  - newDate = 另一日 → 只搬嗰日
+ *  - newDate = originalDate + 改時間 → 只改嗰日時間
+ *  - newDate = originalDate + 原本時間 → 還原（刪走例外）
+ */
+export async function upsertScheduleException(input: {
+  companyId: string;
+  userId: string;
+  scheduleId: string;
+  originalDate: string;
+  newDate: string | null;
+  newStartTime?: string | null;
+  newEndTime?: string | null;
+  note?: string | null;
+  ip?: string | null;
+}) {
+  const origDate = parseDateKey(input.originalDate, "originalDate");
+  const newDate = input.newDate ? parseDateKey(input.newDate, "newDate") : null;
+  return prisma.$transaction(async (tx) => {
+    const schedule = await tx.classSchedule.findFirst({
+      where: { id: input.scheduleId, companyId: input.companyId },
+      include: { courseClass: { select: calendarClassSelect } },
+    });
+    if (!schedule) throw new EducationError("NOT_FOUND", "找不到課堂時間");
+    if (schedule.weekday !== origDate.getUTCDay()) {
+      throw new EducationError(
+        "VALIDATION",
+        `${input.originalDate} 唔係呢個班嘅上堂日（${WEEKDAY_TEXT[schedule.weekday]}）`,
+      );
+    }
+    const cls = schedule.courseClass;
+    const tutorName = cls.tutor?.name ?? null;
+    const existing = await tx.scheduleException.findUnique({
+      where: { scheduleId_originalDate: { scheduleId: schedule.id, originalDate: origDate } },
+    });
+
+    let finalStart: string | null = null;
+    let finalEnd: string | null = null;
+    let finalDateKey: string | null = null;
+    if (newDate) {
+      finalDateKey = dateKeyOf(newDate);
+      const effStart = input.newStartTime ?? schedule.startTime;
+      const effEnd = input.newEndTime ?? schedule.endTime;
+      assertSlotTimes(effStart, effEnd);
+      if (effStart === schedule.startTime && effEnd === schedule.endTime) {
+        finalStart = null;
+        finalEnd = null;
+      } else {
+        finalStart = effStart;
+        finalEnd = effEnd;
+      }
+    }
+
+    // 還原成原本循環堂：同一日 + 原本時間 → 刪走例外
+    if (newDate !== null && finalDateKey === input.originalDate) {
+      if (finalStart === null && finalEnd === null) {
+        if (existing) {
+          await tx.scheduleException.delete({ where: { id: existing.id } });
+          await tx.auditLog.create({
+            data: {
+              companyId: input.companyId,
+              userId: input.userId,
+              action: "EDUCATION_SCHEDULE_EXCEPTION_DELETE",
+              entity: "ScheduleException",
+              entityId: existing.id,
+              details: {
+                classId: cls.id,
+                className: cls.name,
+                scheduleId: schedule.id,
+                originalDate: input.originalDate,
+                reason: "restore",
+              },
+              ip: input.ip ?? null,
+            },
+          });
+        }
+        return { exception: null, removed: Boolean(existing) };
+      }
+      // 同日但改時間：唔使同自己嘅循環堂撞，排除自己
+    }
+
+    if (newDate && finalDateKey) {
+      const excludeKeys: string[] = [];
+      if (existing) excludeKeys.push(`exception:${existing.id}`);
+      // 只喺同一日改時間先排除自己嗰節循環堂；搬去另一日就要同嗰日嘅循環堂檢查衝突
+      if (finalDateKey === input.originalDate) {
+        excludeKeys.push(`schedule:${schedule.id}:${finalDateKey}`);
+      }
+      await assertDaySlotFree(tx, {
+        companyId: input.companyId,
+        classId: cls.id,
+        tutorId: cls.tutorId,
+        tutorName,
+        date: newDate,
+        startTime: finalStart ?? schedule.startTime,
+        endTime: finalEnd ?? schedule.endTime,
+        excludeKeys,
+      });
+    }
+
+    const data = {
+      newDate,
+      newStartTime: finalStart,
+      newEndTime: finalEnd,
+      note: input.note ?? null,
+    };
+    const saved = existing
+      ? await tx.scheduleException.update({ where: { id: existing.id }, data })
+      : await tx.scheduleException.create({
+          data: {
+            companyId: input.companyId,
+            scheduleId: schedule.id,
+            originalDate: origDate,
+            ...data,
+          },
+        });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_SCHEDULE_EXCEPTION_UPSERT",
+        entity: "ScheduleException",
+        entityId: saved.id,
+        details: {
+          classId: cls.id,
+          className: cls.name,
+          scheduleId: schedule.id,
+          originalDate: input.originalDate,
+          newDate: finalDateKey,
+          startTime: newDate ? (finalStart ?? schedule.startTime) : null,
+          endTime: newDate ? (finalEnd ?? schedule.endTime) : null,
+          cancelled: newDate === null,
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return { exception: saved, removed: false };
+  });
+}
+
+/** 更新已存在嘅例外（搬日子／改時間／取消） */
+export async function updateScheduleException(input: {
+  companyId: string;
+  userId: string;
+  id: string;
+  newDate: string | null;
+  newStartTime?: string | null;
+  newEndTime?: string | null;
+  ip?: string | null;
+}) {
+  const newDate = input.newDate ? parseDateKey(input.newDate, "newDate") : null;
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.scheduleException.findFirst({
+      where: { id: input.id, companyId: input.companyId },
+      include: {
+        schedule: { include: { courseClass: { select: calendarClassSelect } } },
+      },
+    });
+    if (!existing) throw new EducationError("NOT_FOUND", "找不到呢節例外課堂");
+    const schedule = existing.schedule;
+    const cls = schedule.courseClass;
+    const origKey = dateKeyOf(existing.originalDate);
+    const tutorName = cls.tutor?.name ?? null;
+
+    if (newDate === null) {
+      await tx.scheduleException.update({
+        where: { id: existing.id },
+        data: { newDate: null, newStartTime: null, newEndTime: null },
+      });
+      await tx.auditLog.create({
+        data: {
+          companyId: input.companyId,
+          userId: input.userId,
+          action: "EDUCATION_SCHEDULE_EXCEPTION_UPDATE",
+          entity: "ScheduleException",
+          entityId: existing.id,
+          details: {
+            classId: cls.id,
+            className: cls.name,
+            originalDate: origKey,
+            newDate: null,
+            cancelled: true,
+          },
+          ip: input.ip ?? null,
+        },
+      });
+      return { exception: null, removed: false };
+    }
+
+    const newKey = dateKeyOf(newDate);
+    const effStart = input.newStartTime ?? schedule.startTime;
+    const effEnd = input.newEndTime ?? schedule.endTime;
+    assertSlotTimes(effStart, effEnd);
+    const sameTimes = effStart === schedule.startTime && effEnd === schedule.endTime;
+
+    // 搬返原本日子 + 原本時間 → 還原循環堂
+    if (newKey === origKey && sameTimes) {
+      await tx.scheduleException.delete({ where: { id: existing.id } });
+      await tx.auditLog.create({
+        data: {
+          companyId: input.companyId,
+          userId: input.userId,
+          action: "EDUCATION_SCHEDULE_EXCEPTION_DELETE",
+          entity: "ScheduleException",
+          entityId: existing.id,
+          details: {
+            classId: cls.id,
+            className: cls.name,
+            originalDate: origKey,
+            reason: "restore",
+          },
+          ip: input.ip ?? null,
+        },
+      });
+      return { exception: null, removed: true };
+    }
+
+    const excludeKeys = [`exception:${existing.id}`];
+    // 搬返原本日子就要排除原本嗰日嘅循環堂（會被呢個例外取代）；搬去其他日子就要檢查衝突
+    if (newKey === origKey) excludeKeys.push(`schedule:${schedule.id}:${newKey}`);
+    await assertDaySlotFree(tx, {
+      companyId: input.companyId,
+      classId: cls.id,
+      tutorId: cls.tutorId,
+      tutorName,
+      date: newDate,
+      startTime: effStart,
+      endTime: effEnd,
+      excludeKeys,
+    });
+
+    const updated = await tx.scheduleException.update({
+      where: { id: existing.id },
+      data: {
+        newDate,
+        newStartTime: sameTimes ? null : effStart,
+        newEndTime: sameTimes ? null : effEnd,
+      },
+    });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_SCHEDULE_EXCEPTION_UPDATE",
+        entity: "ScheduleException",
+        entityId: existing.id,
+        details: {
+          classId: cls.id,
+          className: cls.name,
+          scheduleId: schedule.id,
+          originalDate: origKey,
+          newDate: newKey,
+          startTime: effStart,
+          endTime: effEnd,
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return { exception: updated, removed: false };
+  });
+}
+
+/**
+ * 刪除一節例外堂：
+ *  - 搬咗去另一日 → 只取消嗰日（newDate=null，原本嗰日繼續取消）
+ *  - 只改過時間 → 刪走例外，還原原本循環堂
+ */
+export async function removeScheduleException(input: {
+  companyId: string;
+  userId: string;
+  id: string;
+  ip?: string | null;
+}) {
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.scheduleException.findFirst({
+      where: { id: input.id, companyId: input.companyId },
+      include: {
+        schedule: { include: { courseClass: { select: { id: true, name: true } } } },
+      },
+    });
+    if (!existing) throw new EducationError("NOT_FOUND", "找不到呢節例外課堂");
+    const origKey = dateKeyOf(existing.originalDate);
+    const newKey = existing.newDate ? dateKeyOf(existing.newDate) : null;
+    const cls = existing.schedule.courseClass;
+
+    if (newKey !== null && newKey !== origKey) {
+      await tx.scheduleException.update({
+        where: { id: existing.id },
+        data: { newDate: null, newStartTime: null, newEndTime: null },
+      });
+      await tx.auditLog.create({
+        data: {
+          companyId: input.companyId,
+          userId: input.userId,
+          action: "EDUCATION_SCHEDULE_EXCEPTION_UPDATE",
+          entity: "ScheduleException",
+          entityId: existing.id,
+          details: {
+            classId: cls.id,
+            className: cls.name,
+            originalDate: origKey,
+            newDate: null,
+            cancelled: true,
+          },
+          ip: input.ip ?? null,
+        },
+      });
+      return { id: existing.id, cancelled: true };
+    }
+
+    await tx.scheduleException.delete({ where: { id: existing.id } });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_SCHEDULE_EXCEPTION_DELETE",
+        entity: "ScheduleException",
+        entityId: existing.id,
+        details: {
+          classId: cls.id,
+          className: cls.name,
+          originalDate: origKey,
+          reason: "delete_exception",
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return { id: existing.id, cancelled: false };
+  });
+}
+
+/** 單日落堂：新增（複製貼上／撳空白位新增） */
+export async function createExtraSession(input: {
+  companyId: string;
+  userId: string;
+  classId: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  note?: string | null;
+  ip?: string | null;
+}) {
+  const date = parseDateKey(input.date, "date");
+  assertSlotTimes(input.startTime, input.endTime);
+  return prisma.$transaction(async (tx) => {
+    const cls = await tx.courseClass.findFirst({
+      where: { id: input.classId, companyId: input.companyId },
+      select: calendarClassSelect,
+    });
+    if (!cls) throw new EducationError("NOT_FOUND", "找不到班別");
+    await assertDaySlotFree(tx, {
+      companyId: input.companyId,
+      classId: cls.id,
+      tutorId: cls.tutorId,
+      tutorName: cls.tutor?.name ?? null,
+      date,
+      startTime: input.startTime,
+      endTime: input.endTime,
+    });
+    const created = await tx.extraSession.create({
+      data: {
+        companyId: input.companyId,
+        classId: cls.id,
+        date,
+        startTime: input.startTime,
+        endTime: input.endTime,
+        note: input.note ?? null,
+      },
+    });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_EXTRA_SESSION_CREATE",
+        entity: "ExtraSession",
+        entityId: created.id,
+        details: {
+          classId: cls.id,
+          className: cls.name,
+          date: input.date,
+          startTime: input.startTime,
+          endTime: input.endTime,
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return created;
+  });
+}
+
+export async function updateExtraSession(input: {
+  companyId: string;
+  userId: string;
+  id: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  ip?: string | null;
+}) {
+  const date = parseDateKey(input.date, "date");
+  assertSlotTimes(input.startTime, input.endTime);
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.extraSession.findFirst({
+      where: { id: input.id, companyId: input.companyId },
+      include: { class: { select: calendarClassSelect } },
+    });
+    if (!existing) throw new EducationError("NOT_FOUND", "找不到呢節單日落堂");
+    const cls = existing.class;
+    await assertDaySlotFree(tx, {
+      companyId: input.companyId,
+      classId: cls.id,
+      tutorId: cls.tutorId,
+      tutorName: cls.tutor?.name ?? null,
+      date,
+      startTime: input.startTime,
+      endTime: input.endTime,
+      excludeKeys: [`extra:${existing.id}`],
+    });
+    const updated = await tx.extraSession.update({
+      where: { id: existing.id },
+      data: { date, startTime: input.startTime, endTime: input.endTime },
+    });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_EXTRA_SESSION_UPDATE",
+        entity: "ExtraSession",
+        entityId: existing.id,
+        details: {
+          classId: cls.id,
+          className: cls.name,
+          from: {
+            date: dateKeyOf(existing.date),
+            startTime: existing.startTime,
+            endTime: existing.endTime,
+          },
+          to: { date: input.date, startTime: input.startTime, endTime: input.endTime },
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return updated;
+  });
+}
+
+export async function deleteExtraSession(input: {
+  companyId: string;
+  userId: string;
+  id: string;
+  ip?: string | null;
+}) {
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.extraSession.findFirst({
+      where: { id: input.id, companyId: input.companyId },
+      include: { class: { select: { id: true, name: true } } },
+    });
+    if (!existing) throw new EducationError("NOT_FOUND", "找不到呢節單日落堂");
+    await tx.extraSession.delete({ where: { id: existing.id } });
+    await tx.auditLog.create({
+      data: {
+        companyId: input.companyId,
+        userId: input.userId,
+        action: "EDUCATION_EXTRA_SESSION_DELETE",
+        entity: "ExtraSession",
+        entityId: existing.id,
+        details: {
+          classId: existing.class.id,
+          className: existing.class.name,
+          date: dateKeyOf(existing.date),
+          startTime: existing.startTime,
+          endTime: existing.endTime,
+        },
+        ip: input.ip ?? null,
+      },
+    });
+    return { id: existing.id };
+  });
+}
+
+// ============================================================
 // 課程導師排位（配搭表）：指派導師 + 拖拉排序
 // ============================================================
 

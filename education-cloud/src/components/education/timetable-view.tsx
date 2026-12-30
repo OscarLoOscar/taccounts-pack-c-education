@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
-  CSSProperties,
+  KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
 } from "react";
@@ -20,44 +20,13 @@ import {
 /** 每週欄位次序：星期一 → 星期日（對應 JS Date.getDay() 0=日） */
 const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0] as const;
 
-/** 時間格設定：每小時 56px、15 分鐘一格的拖拉吸附 */
-const HOUR_PX = 56;
-const PX_PER_MIN = HOUR_PX / 60;
-const DEFAULT_RANGE_START = 8 * 60;
-const DEFAULT_RANGE_END = 22 * 60;
-const SNAP_MIN = 15;
-const MIN_DURATION_MIN = 15;
-const DRAG_THRESHOLD_PX = 4;
+/** 拖拉門檻：郁超過 5px 先當拖動，唔夠就當撳一下 */
+const DRAG_THRESHOLD_PX = 5;
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-function toMinutes(hhmm: string): number {
-  const [h, m] = hhmm.split(":").map((n) => Number.parseInt(n, 10));
-  return (h || 0) * 60 + (m || 0);
+function shortDateLabel(date: Date): string {
+  return `${date.getMonth() + 1}/${date.getDate()}`;
 }
-
-function toHHMM(minutes: number): string {
-  const total = Math.max(0, Math.min(23 * 60 + 59, Math.round(minutes)));
-  const h = Math.floor(total / 60);
-  const m = total % 60;
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-}
-
-function clamp(n: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, n));
-}
-
-function snapMin(minutes: number): number {
-  return Math.round(minutes / SNAP_MIN) * SNAP_MIN;
-}
-
-function shortDate(d: Date): string {
-  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
-}
-
-/** 每小時一條實線、半小時一條淡線（畫喺每日欄嘅背景） */
-const GRID_LINES_BG: CSSProperties = {
-  backgroundImage: `repeating-linear-gradient(to bottom, #e2e8f0 0px, #e2e8f0 1px, transparent 1px, transparent ${HOUR_PX}px), repeating-linear-gradient(to bottom, transparent 0px, transparent ${HOUR_PX / 2 - 1}px, #f1f5f9 ${HOUR_PX / 2 - 1}px, #f1f5f9 ${HOUR_PX / 2}px, transparent ${HOUR_PX / 2}px, transparent ${HOUR_PX}px)`,
-};
 
 type ScheduleItem = { id: string; weekday: number; startTime: string; endTime: string };
 
@@ -82,47 +51,73 @@ type LessonClass = {
   _count: { enrollments: number };
 };
 
-type Lesson = {
-  key: string;
+type ScheduleExceptionItem = {
+  id: string;
   scheduleId: string;
+  originalDate: string | Date;
+  newDate: string | Date | null;
+  newStartTime: string | null;
+  newEndTime: string | null;
+};
+
+type ExtraSessionItem = {
+  id: string;
+  classId: string;
+  date: string | Date;
+  startTime: string;
+  endTime: string;
+};
+
+/** 月曆上一節堂：循環堂（某日）／循環堂例外（搬咗／改時間）／單日落堂 */
+type OccurrenceKind = "schedule" | "exception" | "extra";
+
+type Occurrence = {
+  /** 該格內唯一：schedule:<scheduleId>:<date> / exception:<id> / extra:<id> */
+  key: string;
+  kind: OccurrenceKind;
+  /** scheduleId（schedule/exception）或 extraId（extra） */
+  id: string;
+  scheduleId: string | null;
+  /** schedule：原本嗰日（= dateKey）；exception：例外嘅 originalDate */
+  originalDateKey: string | null;
+  /** 而家出現喺邊日 */
+  dateKey: string;
   weekday: number;
   startTime: string;
   endTime: string;
   cls: LessonClass;
 };
 
-type DragMode = "move" | "resize";
-
-type DragPreview = {
-  scheduleId: string;
-  mode: DragMode;
-  weekday: number;
-  startMin: number;
-  endMin: number;
-  lesson: Lesson;
-};
-
 type DragState = {
   pointerId: number;
-  scheduleId: string;
-  mode: DragMode;
-  lesson: Lesson;
+  occ: Occurrence;
   startX: number;
   startY: number;
-  origWeekday: number;
-  origStartMin: number;
-  origEndMin: number;
   moved: boolean;
-  targetWeekday: number;
-  targetStartMin: number;
-  targetEndMin: number;
+  targetDateKey: string | null;
 };
 
-type TimePanelState = {
-  mode: "edit" | "create";
-  scheduleId?: string;
+type PanelState =
+  | {
+      mode: "edit";
+      occ: Occurrence;
+      date: Date;
+      startTime: string;
+      endTime: string;
+    }
+  | {
+      mode: "create";
+      date: Date;
+      classId: string;
+      startTime: string;
+      endTime: string;
+    };
+
+type ClipboardLesson = {
   classId: string;
-  weekday: number;
+  courseName: string;
+  className: string;
+  tutorName: string;
   startTime: string;
   endTime: string;
 };
@@ -185,9 +180,24 @@ function addDays(d: Date, days: number): Date {
   return next;
 }
 
+/** 搵最近嘅指定星期幾（同一星期內，距離 >3 日就向後／前搵最接近嗰日） */
+function nearestDateWithWeekday(base: Date, weekday: number): Date {
+  const day = startOfDay(base);
+  let delta = (weekday - day.getDay() + 7) % 7;
+  if (delta > 3) delta -= 7;
+  return addDays(day, delta);
+}
+
 function dateKey(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function parseDateKey(key: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isNaN(d.getTime()) ? null : d;
 }
 
 function dateLabel(d: Date): string {
@@ -198,7 +208,7 @@ function monthLabel(d: Date): string {
   return `${d.getFullYear()}年${d.getMonth() + 1}月`;
 }
 
-/** 班別 startDate / endDate（Date 或 ISO 字串）→ YYYY-MM-DD（@db.Date 以 UTC 午夜存） */
+/** @db.Date（UTC 午夜）或 ISO 字串 → YYYY-MM-DD */
 function toDateOnlyKey(value: string | Date | null | undefined): string | null {
   if (!value) return null;
   if (typeof value === "string") return value.slice(0, 10);
@@ -211,32 +221,18 @@ function isClassActive(cls: LessonClass): boolean {
   return cls.status.toLowerCase() === "active";
 }
 
-/** 某日有冇呢一堂：星期吻合 + 班別生效 + 日期喺 startDate～endDate 之內 */
-function lessonRunsOn(lesson: Lesson, date: Date): boolean {
-  if (lesson.weekday !== date.getDay()) return false;
-  if (!isClassActive(lesson.cls)) return false;
+/** 循環班別喺某日有冇效：生效中 + 日期喺 startDate～endDate 之內 */
+function classRunsOnDate(cls: LessonClass, date: Date): boolean {
+  if (!isClassActive(cls)) return false;
   const key = dateKey(date);
-  const start = toDateOnlyKey(lesson.cls.startDate);
-  const end = toDateOnlyKey(lesson.cls.endDate);
+  const start = toDateOnlyKey(cls.startDate);
+  const end = toDateOnlyKey(cls.endDate);
   if (start && key < start) return false;
   if (end && key > end) return false;
   return true;
 }
 
-function lessonsOnDate(all: Lesson[], date: Date): Lesson[] {
-  return all.filter((lesson) => lessonRunsOn(lesson, date)).sort(byStartTime);
-}
-
-const MONTH_VISIBLE_LESSONS = 2;
-
-/** 本星期（星期一至星期日）入面對應 weekday 嘅日期 */
-function dateInWeekOf(base: Date, weekday: number): Date {
-  const mondayOffset = (base.getDay() + 6) % 7;
-  const monday = addDays(base, -mondayOffset);
-  return addDays(monday, (weekday + 6) % 7);
-}
-
-function byStartTime(a: Lesson, b: Lesson): number {
+function byStartTime(a: Occurrence, b: Occurrence): number {
   return (
     a.startTime.localeCompare(b.startTime) ||
     a.endTime.localeCompare(b.endTime) ||
@@ -249,9 +245,12 @@ export function TimetableView() {
   const utils = trpc.useUtils();
   const classesQ = trpc.education.class.list.useQuery({});
   const tutorsQ = trpc.education.tutor.list.useQuery();
-  const updateScheduleMut = trpc.education.schedule.update.useMutation();
-  const createScheduleMut = trpc.education.schedule.create.useMutation();
-  const deleteScheduleMut = trpc.education.schedule.delete.useMutation();
+  const upsertExceptionMut = trpc.education.calendar.exception.upsert.useMutation();
+  const updateExceptionMut = trpc.education.calendar.exception.update.useMutation();
+  const removeExceptionMut = trpc.education.calendar.exception.remove.useMutation();
+  const createExtraMut = trpc.education.calendar.extra.create.useMutation();
+  const updateExtraMut = trpc.education.calendar.extra.update.useMutation();
+  const deleteExtraMut = trpc.education.calendar.extra.delete.useMutation();
 
   const [today] = useState<Date>(() => startOfDay(new Date()));
   const [selectedDate, setSelectedDate] = useState<Date>(() => startOfDay(new Date()));
@@ -262,169 +261,42 @@ export function TimetableView() {
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
 
-  // Apple-Calendar 式每週時間格：拖拉／改長度／手動設定
-  const [now, setNow] = useState<Date | null>(null);
-  const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
-  const [panel, setPanel] = useState<TimePanelState | null>(null);
+  // 月曆：每個日期嘅堂獨立（拖日／改時間／複製貼上／新增刪除）
+  const [panel, setPanel] = useState<PanelState | null>(null);
   const [panelError, setPanelError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [pasting, setPasting] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const gridRef = useRef<HTMLDivElement | null>(null);
+  const [clipboard, setClipboard] = useState<ClipboardLesson | null>(null);
+  const [ghost, setGhost] = useState<{ x: number; y: number; occ: Occurrence } | null>(null);
+  const [draggingKey, setDraggingKey] = useState<string | null>(null);
+  const [dropDateKey, setDropDateKey] = useState<string | null>(null);
   const dragRef = useRef<DragState | null>(null);
-  const suppressColumnClickRef = useRef<boolean>(false);
+  const abortDragRef = useRef<(() => void) | null>(null);
+  const suppressClickRef = useRef<boolean>(false);
 
-  useEffect(() => {
-    const tick = () => setNow(new Date());
-    const first = window.setTimeout(tick, 0);
-    const timer = window.setInterval(tick, 60_000);
-    return () => {
-      window.clearTimeout(first);
-      window.clearInterval(timer);
-    };
-  }, []);
+  // 離開頁面時一定要收乾淨拖拉 listener
+  useEffect(
+    () => () => {
+      abortDragRef.current?.();
+    },
+    [],
+  );
 
   const classes: LessonClass[] = useMemo(
     () => classesQ.data?.classes ?? [],
     [classesQ.data],
   );
-
-  const tutorMap = useMemo(
-    () => new Map((tutorsQ.data?.tutors ?? []).map((t) => [t.id, t])),
-    [tutorsQ.data],
+  const exceptions: ScheduleExceptionItem[] = useMemo(
+    () => classesQ.data?.exceptions ?? [],
+    [classesQ.data],
   );
-
-  const lessons = useMemo(() => {
-    const out: Lesson[] = [];
-    for (const cls of classes) {
-      for (const s of cls.schedules) {
-        out.push({
-          key: s.id,
-          scheduleId: s.id,
-          weekday: s.weekday,
-          startTime: s.startTime,
-          endTime: s.endTime,
-          cls,
-        });
-      }
-    }
-    return out;
-  }, [classes]);
+  const extraSessions: ExtraSessionItem[] = useMemo(
+    () => classesQ.data?.extraSessions ?? [],
+    [classesQ.data],
+  );
 
   const activeClasses = useMemo(() => classes.filter(isClassActive), [classes]);
-
-  // 時間格顯示 selectedDate 所在嗰一星期（星期一至星期日）嘅堂
-  const weekDays = useMemo(
-    () =>
-      WEEK_ORDER.map((weekday) => ({
-        weekday,
-        date: dateInWeekOf(selectedDate, weekday),
-      })),
-    [selectedDate],
-  );
-
-  const weekLessons = useMemo(
-    () =>
-      lessons.filter((lesson) =>
-        lessonRunsOn(lesson, dateInWeekOf(selectedDate, lesson.weekday)),
-      ),
-    [lessons, selectedDate],
-  );
-
-  const weekTutors = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; count: number }>();
-    for (const lesson of weekLessons) {
-      const t = lesson.cls.tutor;
-      if (!t) continue;
-      const existing = map.get(t.id);
-      if (existing) existing.count += 1;
-      else map.set(t.id, { id: t.id, name: t.name, count: 1 });
-    }
-    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, "zh-HK"));
-  }, [weekLessons]);
-
-  // 時間格範圍：最少 08:00–22:00，有更早／更夜嘅堂就自動延伸
-  const { rangeStart, rangeEnd } = useMemo(() => {
-    let start = DEFAULT_RANGE_START;
-    let end = DEFAULT_RANGE_END;
-    for (const lesson of weekLessons) {
-      const s = toMinutes(lesson.startTime);
-      const e = toMinutes(lesson.endTime);
-      if (s < start) start = Math.floor(s / 60) * 60;
-      if (e > end) end = Math.min(24 * 60, Math.ceil(e / 60) * 60);
-    }
-    return { rangeStart: start, rangeEnd: end };
-  }, [weekLessons]);
-
-  const totalHeight = (rangeEnd - rangeStart) * PX_PER_MIN;
-
-  const hourMarks = useMemo(() => {
-    const out: number[] = [];
-    for (let h = rangeStart / 60; h * 60 < rangeEnd && h <= 23; h += 1) out.push(h);
-    return out;
-  }, [rangeStart, rangeEnd]);
-
-  // 同一日重疊嘅堂並排（簡單分欄）
-  const positionByKey = useMemo(() => {
-    const map = new Map<string, { col: number; cols: number }>();
-    for (const weekday of WEEK_ORDER) {
-      const items = weekLessons
-        .filter((l) => l.weekday === weekday)
-        .map((l) => ({ l, s: toMinutes(l.startTime), e: toMinutes(l.endTime) }))
-        .sort((a, b) => a.s - b.s || a.e - b.e || a.l.key.localeCompare(b.l.key));
-      let i = 0;
-      while (i < items.length) {
-        let j = i + 1;
-        let clusterEnd = items[i].e;
-        while (j < items.length && items[j].s < clusterEnd) {
-          clusterEnd = Math.max(clusterEnd, items[j].e);
-          j += 1;
-        }
-        const colEnds: number[] = [];
-        const placed: { key: string; col: number }[] = [];
-        for (let k = i; k < j; k += 1) {
-          const it = items[k];
-          let col = colEnds.findIndex((end) => end <= it.s);
-          if (col === -1) {
-            col = colEnds.length;
-            colEnds.push(it.e);
-          } else {
-            colEnds[col] = it.e;
-          }
-          placed.push({ key: it.l.key, col });
-        }
-        const cols = Math.max(1, colEnds.length);
-        for (const p of placed) map.set(p.key, { col: p.col, cols });
-        i = j;
-      }
-    }
-    return map;
-  }, [weekLessons]);
-
-  const selectedWeekday = selectedDate.getDay();
-  const dayLessons = useMemo(
-    () => lessonsOnDate(lessons, selectedDate),
-    [lessons, selectedDate],
-  );
-  const dayTutors = useMemo(() => {
-    const map = new Map<string, { id: string; name: string }>();
-    for (const lesson of dayLessons) {
-      const t = lesson.cls.tutor;
-      if (t && !map.has(t.id)) map.set(t.id, { id: t.id, name: t.name });
-    }
-    return [...map.values()];
-  }, [dayLessons]);
-
-  const todayKey = dateKey(today);
-  const selectedKey = dateKey(selectedDate);
-  const weekRangeLabel = `${shortDate(weekDays[0].date)} – ${shortDate(weekDays[6].date)}`;
-  const weekContainsToday =
-    dateKey(dateInWeekOf(selectedDate, today.getDay())) === todayKey;
-  const nowMinutes = now ? now.getHours() * 60 + now.getMinutes() : null;
-  const nowInRange =
-    nowMinutes !== null && nowMinutes >= rangeStart && nowMinutes <= rangeEnd;
-  const panelClass = panel
-    ? classes.find((c) => c.id === panel.classId) ?? null
-    : null;
 
   // 月曆格仔：星期一 → 星期日，補齊頭尾空白格
   const monthCells = useMemo(() => {
@@ -446,19 +318,123 @@ export function TimetableView() {
     return cells;
   }, [monthCursor]);
 
-  // 將每週時間表投影落本月每一日（只計生效中 + 日期範圍內嘅班別）
+  // 投影：循環堂（扣走有例外嘅日子）＋ 例外堂（搬入／改時間）＋ 單日落堂
   const monthProjection = useMemo(() => {
-    const map = new Map<string, Lesson[]>();
-    let total = 0;
+    const map = new Map<string, Occurrence[]>();
+    const classIndex = new Map<string, LessonClass>();
+    for (const cls of classes) classIndex.set(cls.id, cls);
+    const scheduleIndex = new Map<string, { schedule: ScheduleItem; cls: LessonClass }>();
+    for (const cls of classes) {
+      for (const s of cls.schedules) scheduleIndex.set(s.id, { schedule: s, cls });
+    }
+    const exceptionIndex = new Map<string, ScheduleExceptionItem>();
+    for (const ex of exceptions) {
+      const origKey = toDateOnlyKey(ex.originalDate);
+      if (origKey) exceptionIndex.set(`${ex.scheduleId}|${origKey}`, ex);
+    }
+
+    const add = (occ: Occurrence) => {
+      const list = map.get(occ.dateKey);
+      if (list) list.push(occ);
+      else map.set(occ.dateKey, [occ]);
+    };
+
     for (const cell of monthCells) {
       if (!cell.date) continue;
-      const list = lessonsOnDate(lessons, cell.date);
-      if (list.length === 0) continue;
-      map.set(cell.key, list);
+      const date = cell.date;
+      const key = cell.key;
+      const weekday = date.getDay();
+
+      // 1) 循環堂（冇例外嘅日子）
+      for (const cls of classes) {
+        if (!classRunsOnDate(cls, date)) continue;
+        for (const s of cls.schedules) {
+          if (s.weekday !== weekday) continue;
+          if (exceptionIndex.has(`${s.id}|${key}`)) continue;
+          add({
+            key: `schedule:${s.id}:${key}`,
+            kind: "schedule",
+            id: s.id,
+            scheduleId: s.id,
+            originalDateKey: key,
+            dateKey: key,
+            weekday,
+            startTime: s.startTime,
+            endTime: s.endTime,
+            cls,
+          });
+        }
+      }
+
+      // 2) 例外堂（搬咗嚟呢日／呢日改咗時間）
+      for (const ex of exceptions) {
+        if (!ex.newDate) continue;
+        if (toDateOnlyKey(ex.newDate) !== key) continue;
+        const info = scheduleIndex.get(ex.scheduleId);
+        if (!info) continue;
+        add({
+          key: `exception:${ex.id}`,
+          kind: "exception",
+          id: ex.id,
+          scheduleId: ex.scheduleId,
+          originalDateKey: toDateOnlyKey(ex.originalDate),
+          dateKey: key,
+          weekday,
+          startTime: ex.newStartTime ?? info.schedule.startTime,
+          endTime: ex.newEndTime ?? info.schedule.endTime,
+          cls: info.cls,
+        });
+      }
+
+      // 3) 單日落堂
+      for (const extra of extraSessions) {
+        if (toDateOnlyKey(extra.date) !== key) continue;
+        const cls = classIndex.get(extra.classId);
+        if (!cls) continue;
+        add({
+          key: `extra:${extra.id}`,
+          kind: "extra",
+          id: extra.id,
+          scheduleId: null,
+          originalDateKey: null,
+          dateKey: key,
+          weekday,
+          startTime: extra.startTime,
+          endTime: extra.endTime,
+          cls,
+        });
+      }
+    }
+
+    let total = 0;
+    for (const list of map.values()) {
+      list.sort(byStartTime);
       total += list.length;
     }
     return { map, total, daysWithLessons: map.size };
-  }, [monthCells, lessons]);
+  }, [monthCells, classes, exceptions, extraSessions]);
+
+  const monthTutors = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; count: number }>();
+    for (const list of monthProjection.map.values()) {
+      for (const occ of list) {
+        const t = occ.cls.tutor;
+        if (!t) continue;
+        const existing = map.get(t.id);
+        if (existing) existing.count += 1;
+        else map.set(t.id, { id: t.id, name: t.name, count: 1 });
+      }
+    }
+    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, "zh-HK"));
+  }, [monthProjection]);
+
+  const todayKey = dateKey(today);
+  const selectedKey = dateKey(selectedDate);
+  const panelClass = panel
+    ? panel.mode === "edit"
+      ? panel.occ.cls
+      : classes.find((c) => c.id === panel.classId) ?? null
+    : null;
 
   const loading = classesQ.isLoading || tutorsQ.isLoading;
   const queryError = classesQ.error ?? tutorsQ.error;
@@ -476,305 +452,17 @@ export function TimetableView() {
     }
   }
 
-  function selectDate(d: Date) {
-    const day = startOfDay(d);
-    setSelectedDate(day);
-    setMonthCursor(new Date(day.getFullYear(), day.getMonth(), 1));
-  }
-
   function goToToday() {
-    selectDate(new Date());
+    setSelectedDate(today);
+    setMonthCursor(new Date(today.getFullYear(), today.getMonth(), 1));
   }
 
   function shiftMonth(delta: number) {
     setMonthCursor((cur) => new Date(cur.getFullYear(), cur.getMonth() + delta, 1));
   }
 
-  function shiftWeek(delta: number) {
-    selectDate(addDays(selectedDate, delta * 7));
-  }
-
-  // ---------- 手動設定時間面板 ----------
-
-  function openEditPanel(lesson: Lesson) {
-    setPanelError(null);
-    setPanel({
-      mode: "edit",
-      scheduleId: lesson.scheduleId,
-      classId: lesson.cls.id,
-      weekday: lesson.weekday,
-      startTime: lesson.startTime,
-      endTime: lesson.endTime,
-    });
-  }
-
-  function openCreatePanel(weekday: number, startMinutes: number) {
-    if (activeClasses.length === 0) {
-      setNotice({
-        kind: "error",
-        text: "⚠️ 未有生效中嘅班別，請先去「課程同班別」新增班別",
-      });
-      return;
-    }
-    const start = clamp(snapMin(startMinutes), rangeStart, 22 * 60 + 45);
-    const end = Math.min(start + 60, 23 * 60 + 45);
-    setPanelError(null);
-    setPanel({
-      mode: "create",
-      classId: activeClasses[0].id,
-      weekday,
-      startTime: toHHMM(start),
-      endTime: toHHMM(end),
-    });
-  }
-
   async function refreshClassList() {
     await utils.education.class.list.invalidate();
-  }
-
-  async function handlePanelSave() {
-    if (!panel || saving) return;
-    setPanelError(null);
-    const { startTime, endTime, weekday } = panel;
-    if (!TIME_RE.test(startTime) || !TIME_RE.test(endTime)) {
-      setPanelError("開始同結束時間都要填寫（HH:MM）");
-      return;
-    }
-    if (endTime <= startTime) {
-      setPanelError("結束時間必須遲過開始時間");
-      return;
-    }
-    if (panel.mode === "create" && !panel.classId) {
-      setPanelError("請選擇班別");
-      return;
-    }
-    setSaving(true);
-    setNotice({ kind: "busy", text: "⏳ 儲存中…" });
-    try {
-      if (panel.mode === "edit" && panel.scheduleId) {
-        await updateScheduleMut.mutateAsync({
-          scheduleId: panel.scheduleId,
-          weekday,
-          startTime,
-          endTime,
-        });
-        await refreshClassList();
-        setNotice({
-          kind: "ok",
-          text: `✅ 已更新：${weekdayName(weekday)} ${startTime}–${endTime}`,
-        });
-      } else {
-        await createScheduleMut.mutateAsync({
-          classId: panel.classId,
-          weekday,
-          startTime,
-          endTime,
-        });
-        await refreshClassList();
-        setNotice({
-          kind: "ok",
-          text: `➕ 已新增：${weekdayName(weekday)} ${startTime}–${endTime}`,
-        });
-      }
-      setPanel(null);
-    } catch (err) {
-      const msg = friendlyError(err);
-      setPanelError(msg);
-      setNotice({ kind: "error", text: `⚠️ ${msg}` });
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handlePanelDelete() {
-    if (!panel || panel.mode !== "edit" || !panel.scheduleId || saving) return;
-    const cls = classes.find((c) => c.id === panel.classId);
-    const label = `${cls ? `${cls.course.name}／${cls.name}` : "呢節"}（${weekdayName(panel.weekday)} ${panel.startTime}–${panel.endTime}）`;
-    if (!window.confirm(`確定刪除 ${label}？`)) return;
-    setSaving(true);
-    setPanelError(null);
-    setNotice({ kind: "busy", text: "⏳ 儲存中…" });
-    try {
-      await deleteScheduleMut.mutateAsync({ scheduleId: panel.scheduleId });
-      await refreshClassList();
-      setNotice({
-        kind: "ok",
-        text: `🗑️ 已刪除：${weekdayName(panel.weekday)} ${panel.startTime}–${panel.endTime}`,
-      });
-      setPanel(null);
-    } catch (err) {
-      const msg = friendlyError(err);
-      setPanelError(msg);
-      setNotice({ kind: "error", text: `⚠️ ${msg}` });
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  // ---------- 拖拉（Pointer Events：滑鼠＋觸控） ----------
-
-  function beginDrag(
-    e: ReactPointerEvent<HTMLElement>,
-    lesson: Lesson,
-    mode: DragMode,
-  ) {
-    if (e.pointerType === "mouse" && e.button !== 0) return;
-    e.stopPropagation();
-    e.preventDefault();
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // 忽略
-    }
-    const startMin = toMinutes(lesson.startTime);
-    const endMin = toMinutes(lesson.endTime);
-    dragRef.current = {
-      pointerId: e.pointerId,
-      scheduleId: lesson.scheduleId,
-      mode,
-      lesson,
-      startX: e.clientX,
-      startY: e.clientY,
-      origWeekday: lesson.weekday,
-      origStartMin: startMin,
-      origEndMin: endMin,
-      moved: false,
-      targetWeekday: lesson.weekday,
-      targetStartMin: startMin,
-      targetEndMin: endMin,
-    };
-    setNotice(null);
-  }
-
-  function handleDragMove(e: ReactPointerEvent<HTMLElement>) {
-    const d = dragRef.current;
-    if (!d || e.pointerId !== d.pointerId) return;
-    const dx = e.clientX - d.startX;
-    const dy = e.clientY - d.startY;
-    if (!d.moved && Math.hypot(dx, dy) <= DRAG_THRESHOLD_PX) return;
-    d.moved = true;
-
-    const grid = gridRef.current;
-    const gridRect = grid?.getBoundingClientRect();
-    if (!gridRect || gridRect.width <= 0) return;
-
-    if (d.mode === "move") {
-      const colWidth = gridRect.width / 7;
-      const colIdx = clamp(
-        Math.floor((e.clientX - gridRect.left) / colWidth),
-        0,
-        6,
-      );
-      const duration = d.origEndMin - d.origStartMin;
-      const maxStart = Math.max(rangeStart, rangeEnd - duration);
-      const targetStart = clamp(
-        snapMin(d.origStartMin + dy / PX_PER_MIN),
-        rangeStart,
-        maxStart,
-      );
-      d.targetWeekday = WEEK_ORDER[colIdx];
-      d.targetStartMin = targetStart;
-      d.targetEndMin = targetStart + duration;
-    } else {
-      const maxEnd = Math.min(rangeEnd, 24 * 60);
-      const targetEnd = clamp(
-        snapMin(d.origEndMin + dy / PX_PER_MIN),
-        d.origStartMin + MIN_DURATION_MIN,
-        Math.max(d.origStartMin + MIN_DURATION_MIN, maxEnd),
-      );
-      d.targetWeekday = d.origWeekday;
-      d.targetStartMin = d.origStartMin;
-      d.targetEndMin = targetEnd;
-    }
-
-    setDragPreview((prev) => {
-      if (
-        prev &&
-        prev.scheduleId === d.scheduleId &&
-        prev.mode === d.mode &&
-        prev.weekday === d.targetWeekday &&
-        prev.startMin === d.targetStartMin &&
-        prev.endMin === d.targetEndMin
-      ) {
-        return prev;
-      }
-      return {
-        scheduleId: d.scheduleId,
-        mode: d.mode,
-        weekday: d.targetWeekday,
-        startMin: d.targetStartMin,
-        endMin: d.targetEndMin,
-        lesson: d.lesson,
-      };
-    });
-  }
-
-  async function handleDragEnd(e: ReactPointerEvent<HTMLElement>) {
-    const d = dragRef.current;
-    if (!d || e.pointerId !== d.pointerId) return;
-    dragRef.current = null;
-    try {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // 忽略
-    }
-    setDragPreview(null);
-
-    if (!d.moved) {
-      // 冇拖拉 → 當撳一下，開手動設定面板
-      openEditPanel(d.lesson);
-      return;
-    }
-
-    // 拖完之後嘅 click 唔好當成撳空白位
-    suppressColumnClickRef.current = true;
-    window.setTimeout(() => {
-      suppressColumnClickRef.current = false;
-    }, 150);
-    const weekdays = WEEKDAY_LABEL;
-    if (
-      d.targetWeekday === d.origWeekday &&
-      d.targetStartMin === d.origStartMin &&
-      d.targetEndMin === d.origEndMin
-    ) {
-      return;
-    }
-    const startTime = toHHMM(d.targetStartMin);
-    const endTime = toHHMM(d.targetEndMin);
-    setNotice({ kind: "busy", text: "⏳ 儲存中…" });
-    try {
-      await updateScheduleMut.mutateAsync({
-        scheduleId: d.scheduleId,
-        weekday: d.targetWeekday,
-        startTime,
-        endTime,
-      });
-      await refreshClassList();
-      const action = d.mode === "move" ? "已更新" : "已改長度";
-      setNotice({
-        kind: "ok",
-        text: `✅ ${action}：${weekdays[d.targetWeekday] ?? ""} ${startTime}–${endTime}`,
-      });
-    } catch (err) {
-      setNotice({ kind: "error", text: `⚠️ ${friendlyError(err)}` });
-    }
-  }
-
-  function handleDragCancel(e: ReactPointerEvent<HTMLElement>) {
-    const d = dragRef.current;
-    if (!d || e.pointerId !== d.pointerId) return;
-    dragRef.current = null;
-    setDragPreview(null);
-  }
-
-  function handleColumnClick(e: ReactMouseEvent<HTMLDivElement>, weekday: number) {
-    if (e.target !== e.currentTarget) return;
-    if (suppressColumnClickRef.current) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const minutes = rangeStart + (e.clientY - rect.top) / PX_PER_MIN;
-    openCreatePanel(weekday, minutes);
   }
 
   async function refreshTimetable() {
@@ -790,13 +478,393 @@ export function TimetableView() {
     }
   }
 
+  // ---------- 面板（手動設定時間／新增單日落堂） ----------
+
+  function openEditPanel(occ: Occurrence) {
+    setPanelError(null);
+    setPanel({
+      mode: "edit",
+      occ,
+      date: parseDateKey(occ.dateKey) ?? new Date(),
+      startTime: occ.startTime,
+      endTime: occ.endTime,
+    });
+  }
+
+  function openCreatePanel(date: Date) {
+    if (activeClasses.length === 0) {
+      setNotice({
+        kind: "error",
+        text: "⚠️ 未有生效中嘅班別，請先去「課程同班別」新增班別",
+      });
+      return;
+    }
+    setPanelError(null);
+    setPanel({
+      mode: "create",
+      date: startOfDay(date),
+      classId: activeClasses[0].id,
+      startTime: "16:00",
+      endTime: "17:00",
+    });
+  }
+
+  function closePanel() {
+    setPanel(null);
+    setPanelError(null);
+  }
+
+  async function handlePanelSave() {
+    if (!panel || saving) return;
+    setPanelError(null);
+    const { startTime, endTime } = panel;
+    if (!TIME_RE.test(startTime) || !TIME_RE.test(endTime)) {
+      setPanelError("開始同結束時間都要填寫（HH:MM）");
+      return;
+    }
+    if (endTime <= startTime) {
+      setPanelError("結束時間必須遲過開始時間");
+      return;
+    }
+    if (panel.mode === "create" && !panel.classId) {
+      setPanelError("請選擇班別");
+      return;
+    }
+    const targetDate = startOfDay(panel.date);
+    const targetKey = dateKey(targetDate);
+    const targetWeekday = targetDate.getDay();
+    setSaving(true);
+    setNotice({ kind: "busy", text: "⏳ 儲存中…" });
+    try {
+      if (panel.mode === "edit") {
+        const occ = panel.occ;
+        if (occ.kind === "schedule") {
+          await upsertExceptionMut.mutateAsync({
+            scheduleId: occ.id,
+            originalDate: occ.originalDateKey ?? occ.dateKey,
+            newDate: targetKey,
+            newStartTime: startTime,
+            newEndTime: endTime,
+          });
+        } else if (occ.kind === "exception") {
+          await updateExceptionMut.mutateAsync({
+            id: occ.id,
+            newDate: targetKey,
+            newStartTime: startTime,
+            newEndTime: endTime,
+          });
+        } else {
+          await updateExtraMut.mutateAsync({
+            id: occ.id,
+            date: targetKey,
+            startTime,
+            endTime,
+          });
+        }
+        await refreshClassList();
+        setNotice({
+          kind: "ok",
+          text: `✅ 已更新：${weekdayName(targetWeekday)} ${startTime}–${endTime}`,
+        });
+      } else {
+        await createExtraMut.mutateAsync({
+          classId: panel.classId,
+          date: targetKey,
+          startTime,
+          endTime,
+        });
+        await refreshClassList();
+        setNotice({
+          kind: "ok",
+          text: `➕ 已新增：${weekdayName(targetWeekday)} ${startTime}–${endTime}`,
+        });
+      }
+      setPanel(null);
+    } catch (err) {
+      const msg = friendlyError(err);
+      setPanelError(msg);
+      setNotice({ kind: "error", text: `⚠️ ${msg}` });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handlePanelDelete() {
+    if (!panel || panel.mode !== "edit" || saving) return;
+    const occ = panel.occ;
+    const confirmText = `${occ.cls.course.name}／${occ.cls.name}（${weekdayName(occ.weekday)} ${occ.startTime}–${occ.endTime}，只影響 ${occ.dateKey} 呢一日）`;
+    if (!window.confirm(`確定刪除 ${confirmText}？`)) return;
+    setSaving(true);
+    setPanelError(null);
+    setNotice({ kind: "busy", text: "⏳ 儲存中…" });
+    try {
+      if (occ.kind === "schedule") {
+        await upsertExceptionMut.mutateAsync({
+          scheduleId: occ.id,
+          originalDate: occ.originalDateKey ?? occ.dateKey,
+          newDate: null,
+        });
+      } else if (occ.kind === "exception") {
+        await removeExceptionMut.mutateAsync({ id: occ.id });
+      } else {
+        await deleteExtraMut.mutateAsync({ id: occ.id });
+      }
+      await refreshClassList();
+      setNotice({
+        kind: "ok",
+        text: `🗑️ 已刪除：${weekdayName(occ.weekday)} ${occ.startTime}–${occ.endTime}`,
+      });
+      setPanel(null);
+    } catch (err) {
+      const msg = friendlyError(err);
+      setPanelError(msg);
+      setNotice({ kind: "error", text: `⚠️ ${msg}` });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function handlePanelCopy() {
+    if (!panel || panel.mode !== "edit") return;
+    const occ = panel.occ;
+    setClipboard({
+      classId: occ.cls.id,
+      courseName: occ.cls.course.name,
+      className: occ.cls.name,
+      tutorName: occ.cls.tutor?.name ?? "未安排導師",
+      startTime: panel.startTime,
+      endTime: panel.endTime,
+    });
+    setPanel(null);
+    setPanelError(null);
+  }
+
+  // ---------- 複製／貼上（單日落堂） ----------
+
+  async function pasteClipboard(targetDate: Date) {
+    if (!clipboard || pasting) return;
+    const copy = clipboard;
+    const targetKey = dateKey(targetDate);
+    setPasting(true);
+    setNotice({ kind: "busy", text: "⏳ 貼上中…" });
+    try {
+      await createExtraMut.mutateAsync({
+        classId: copy.classId,
+        date: targetKey,
+        startTime: copy.startTime,
+        endTime: copy.endTime,
+      });
+      await refreshClassList();
+      setNotice({
+        kind: "ok",
+        text: `📌 已貼上：${weekdayName(targetDate.getDay())} ${copy.startTime}–${copy.endTime}`,
+      });
+    } catch (err) {
+      setNotice({ kind: "error", text: `⚠️ ${friendlyError(err)}` });
+    } finally {
+      setPasting(false);
+    }
+  }
+
+  // ---------- 拖去另一日（只影響嗰一日；Pointer Events：滑鼠＋觸控） ----------
+
+  async function moveOccurrence(occ: Occurrence, targetDate: Date) {
+    const targetKey = dateKey(targetDate);
+    setNotice({ kind: "busy", text: "⏳ 儲存中…" });
+    try {
+      if (occ.kind === "schedule") {
+        await upsertExceptionMut.mutateAsync({
+          scheduleId: occ.id,
+          originalDate: occ.originalDateKey ?? occ.dateKey,
+          newDate: targetKey,
+          newStartTime: occ.startTime,
+          newEndTime: occ.endTime,
+        });
+      } else if (occ.kind === "exception") {
+        await updateExceptionMut.mutateAsync({
+          id: occ.id,
+          newDate: targetKey,
+          newStartTime: occ.startTime,
+          newEndTime: occ.endTime,
+        });
+      } else {
+        await updateExtraMut.mutateAsync({
+          id: occ.id,
+          date: targetKey,
+          startTime: occ.startTime,
+          endTime: occ.endTime,
+        });
+      }
+      await refreshClassList();
+      setNotice({
+        kind: "ok",
+        text: `✅ 已搬：${occ.cls.course.name} ${occ.cls.name}（${slotLabel(occ)}）→ ${weekdayName(targetDate.getDay())}`,
+      });
+    } catch (err) {
+      setNotice({ kind: "error", text: `⚠️ ${friendlyError(err)}` });
+      await refreshClassList().catch(() => undefined);
+    }
+  }
+
+  function beginDrag(e: ReactPointerEvent<HTMLDivElement>, occ: Occurrence) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    // 先收乾淨任何殘留嘅拖拉
+    abortDragRef.current?.();
+
+    const chipEl = e.currentTarget;
+    try {
+      chipEl.setPointerCapture(e.pointerId);
+    } catch {
+      // 唔支援 pointer capture 都照用 window listener
+    }
+
+    const state: DragState = {
+      pointerId: e.pointerId,
+      occ,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+      targetDateKey: null,
+    };
+    dragRef.current = state;
+
+    function cleanup() {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("keydown", onKeyDown);
+      if (abortDragRef.current === abort) abortDragRef.current = null;
+    }
+
+    function teardown() {
+      dragRef.current = null;
+      cleanup();
+      try {
+        if (chipEl.hasPointerCapture(state.pointerId)) {
+          chipEl.releasePointerCapture(state.pointerId);
+        }
+      } catch {
+        // 忽略
+      }
+      setGhost(null);
+      setDraggingKey(null);
+      setDropDateKey(null);
+    }
+
+    function finish(ev: PointerEvent | null, cancelled: boolean) {
+      if (ev && ev.pointerId !== state.pointerId) return;
+      if (dragRef.current !== state) return;
+      teardown();
+      if (cancelled) return;
+      if (!state.moved) {
+        // 冇拖拉 → 當撳一下，開手動設定面板
+        openEditPanel(state.occ);
+        return;
+      }
+      // 拖完之後嘅 click 唔好當成撳格仔
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 300);
+      const key = state.targetDateKey;
+      if (!key) return; // 放咗喺月曆外面 → 乜都唔改
+      if (key === state.occ.dateKey) return; // 放返原本嗰格 → 冇變
+      const targetDate = parseDateKey(key);
+      if (!targetDate) return;
+      void moveOccurrence(state.occ, targetDate);
+    }
+
+    function onMove(ev: PointerEvent) {
+      if (ev.pointerId !== state.pointerId) return;
+      if (!state.moved) {
+        const dx = ev.clientX - state.startX;
+        const dy = ev.clientY - state.startY;
+        if (Math.hypot(dx, dy) <= DRAG_THRESHOLD_PX) return;
+        state.moved = true;
+        setDraggingKey(state.occ.key);
+        setNotice(null);
+      }
+      ev.preventDefault();
+      setGhost({ x: ev.clientX, y: ev.clientY, occ: state.occ });
+      const el = document.elementFromPoint(ev.clientX, ev.clientY);
+      const cell = el instanceof Element ? el.closest<HTMLElement>("[data-date]") : null;
+      const key = cell?.getAttribute("data-date") ?? null;
+      state.targetDateKey = key;
+      setDropDateKey(key);
+    }
+
+    function onUp(ev: PointerEvent) {
+      finish(ev, false);
+    }
+
+    function onCancel(ev: PointerEvent) {
+      finish(ev, true);
+    }
+
+    function onBlur() {
+      finish(null, true);
+    }
+
+    function onKeyDown(ev: KeyboardEvent) {
+      if (ev.key === "Escape") finish(null, true);
+    }
+
+    function abort() {
+      if (dragRef.current === state) teardown();
+    }
+
+    abortDragRef.current = abort;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("keydown", onKeyDown);
+  }
+
+  // ---------- 格仔操作（貼上／新增） ----------
+
+  function activateCell(date: Date) {
+    setSelectedDate(startOfDay(date));
+    if (clipboard) {
+      setPanel(null);
+      setPanelError(null);
+      void pasteClipboard(date);
+      return;
+    }
+    openCreatePanel(date);
+  }
+
+  function handleCellClick(e: ReactMouseEvent<HTMLDivElement>, date: Date) {
+    if (suppressClickRef.current) return;
+    const target = e.target;
+    if (target instanceof Element && target.closest("[data-schedule-id]")) return;
+    activateCell(date);
+  }
+
+  function handleCellKeyDown(e: ReactKeyboardEvent<HTMLDivElement>, date: Date) {
+    if (e.target !== e.currentTarget) return;
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    activateCell(date);
+  }
+
+  function handleChipKeyDown(e: ReactKeyboardEvent<HTMLDivElement>, occ: Occurrence) {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    e.stopPropagation();
+    openEditPanel(occ);
+  }
+
   return (
     <div className="space-y-4">
       {/* 摘要 + 導師顏色圖例 + PDF */}
       <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-sm">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium text-slate-700">
-            📊 本週共 {weekLessons.length} 堂・🧑‍🏫 {weekTutors.length} 位導師
+            📊 本月共 {monthProjection.total} 堂・🧑‍🏫 {monthTutors.length} 位導師
           </span>
           <div className="ml-auto flex flex-wrap items-center gap-2">
             <Link
@@ -817,10 +885,10 @@ export function TimetableView() {
           </div>
         </div>
         {pdfError && <ErrorNote message={pdfError} />}
-        {weekTutors.length > 0 && (
+        {monthTutors.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <span className="text-slate-500">🎨 導師顏色：</span>
-            {weekTutors.map((t) => {
+            {monthTutors.map((t) => {
               const style = tutorStyle(t);
               return (
                 <span
@@ -839,7 +907,7 @@ export function TimetableView() {
       {loading && <p className="text-sm text-slate-500">⏳ 載入中…</p>}
       {queryError && <ErrorNote message={friendlyError(queryError)} />}
 
-      {!loading && !queryError && lessons.length === 0 && (
+      {!loading && !queryError && classes.length === 0 && (
         <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
           <p>📭 仲未有班別時間表，未知道每日邊個時段有堂。</p>
           <p className="mt-2">
@@ -853,10 +921,30 @@ export function TimetableView() {
         </div>
       )}
 
-      {!loading && !queryError && lessons.length > 0 && (
+      {!loading && !queryError && classes.length > 0 && (
         <>
-          {/* 每月月曆 */}
+          {/* 每月月曆：唯一工作區（每格每節堂獨立：拖拉搬日／改時間／複製貼上／新增刪除） */}
           <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+            {clipboard && (
+              <div
+                data-testid="clipboard-banner"
+                className="sticky top-2 z-40 flex flex-wrap items-center gap-2 rounded-xl border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-800 shadow-sm"
+              >
+                <span>
+                  📋 已複製：{clipboard.courseName} {clipboard.startTime}–{clipboard.endTime}（
+                  {clipboard.className}）— 撳另一日格仔貼上
+                </span>
+                <button
+                  type="button"
+                  data-testid="clipboard-cancel"
+                  onClick={() => setClipboard(null)}
+                  className="ml-auto rounded-lg border border-blue-300 bg-white px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"
+                >
+                  ✖️ 取消複製
+                </button>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-semibold text-slate-900">🗓️ 每月月曆</h2>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -899,8 +987,29 @@ export function TimetableView() {
                 </button>
               </div>
             </div>
+
+            <p className="text-xs text-slate-500">
+              🖱️ 每格每節堂獨立：拖去另一日只搬嗰日・撳課堂改時間／複製・撳空白位新增
+            </p>
+
+            {notice && (
+              <div
+                role="status"
+                data-testid="timetable-notice"
+                className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                  notice.kind === "error"
+                    ? "border-amber-300 bg-amber-50 text-amber-800"
+                    : notice.kind === "busy"
+                      ? "border-slate-200 bg-slate-50 text-slate-600"
+                      : "border-emerald-300 bg-emerald-50 text-emerald-800"
+                }`}
+              >
+                {notice.text}
+              </div>
+            )}
+
             <div className="overflow-x-auto">
-              <div className="min-w-[900px]">
+              <div className="min-w-[900px]" data-testid="month-calendar">
                 <div className="grid grid-cols-7 gap-1">
                   {WEEK_ORDER.map((weekday) => (
                     <div
@@ -927,28 +1036,36 @@ export function TimetableView() {
                       );
                     }
                     const date = cell.date;
-                    const isToday = cell.key === todayKey;
-                    const isSelected = cell.key === selectedKey;
+                    const dayKey = cell.key;
+                    const isToday = dayKey === todayKey;
+                    const isSelected = dayKey === selectedKey;
                     const isWeekend = date.getDay() === 0 || date.getDay() === 6;
-                    const cellLessons = monthProjection.map.get(cell.key) ?? [];
-                    const visibleLessons = cellLessons.slice(0, MONTH_VISIBLE_LESSONS);
-                    const hiddenCount = cellLessons.length - visibleLessons.length;
+                    const isDropTarget = dropDateKey === dayKey;
+                    const cellOccs = monthProjection.map.get(dayKey) ?? [];
                     return (
-                      <button
-                        key={cell.key}
-                        type="button"
-                        onClick={() => selectDate(date)}
+                      <div
+                        key={dayKey}
+                        role="button"
+                        tabIndex={0}
+                        data-testid="month-cell"
+                        data-date={dayKey}
+                        data-weekday={date.getDay()}
+                        data-drop-target={isDropTarget ? "true" : undefined}
                         aria-pressed={isSelected}
-                        title={`睇 ${dateLabel(date)} 嘅堂（${cellLessons.length} 堂）`}
+                        onClick={(e) => handleCellClick(e, date)}
+                        onKeyDown={(e) => handleCellKeyDown(e, date)}
+                        title={`${dateLabel(date)}（${cellOccs.length} 堂）`}
                         className={`flex min-h-[112px] flex-col gap-1 rounded-lg border p-1.5 text-left align-top transition-colors ${
-                          isSelected
-                            ? "border-blue-500 bg-blue-50/70 ring-2 ring-blue-300"
-                            : isToday
-                              ? "border-blue-400 bg-blue-50 hover:bg-blue-50/70"
-                              : isWeekend
-                                ? "border-slate-200 bg-slate-50/70 hover:bg-slate-100"
-                                : "border-slate-200 bg-white hover:bg-slate-50"
-                        }`}
+                          isDropTarget
+                            ? "border-amber-500 bg-amber-50 ring-2 ring-amber-300"
+                            : isSelected
+                              ? "border-blue-500 bg-blue-50/70 ring-2 ring-blue-300"
+                              : isToday
+                                ? "border-blue-400 bg-blue-50 hover:bg-blue-50/70"
+                                : isWeekend
+                                  ? "border-slate-200 bg-slate-50/70 hover:bg-slate-100"
+                                  : "border-slate-200 bg-white hover:bg-slate-50"
+                        } ${clipboard ? "cursor-copy" : "cursor-pointer"}`}
                       >
                         <div className="flex items-center gap-1">
                           <span
@@ -967,670 +1084,286 @@ export function TimetableView() {
                               今日
                             </span>
                           )}
-                          {cellLessons.length > 0 && (
-                            <span className="ml-auto rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                              {cellLessons.length} 堂
-                            </span>
-                          )}
+                          <span className="ml-auto flex items-center gap-1">
+                            {clipboard && (
+                              <span
+                                className="text-[10px] text-blue-500"
+                                title="撳呢格貼上"
+                              >
+                                📌
+                              </span>
+                            )}
+                            {cellOccs.length > 0 && (
+                              <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                                {cellOccs.length} 堂
+                              </span>
+                            )}
+                          </span>
                         </div>
-                        {cellLessons.length === 0 ? (
+                        {cellOccs.length === 0 ? (
                           <span className="text-[11px] text-slate-300">—</span>
                         ) : (
                           <div className="space-y-1">
-                            {visibleLessons.map((lesson) => {
-                              const style = tutorStyle(lesson.cls.tutor);
+                            {cellOccs.map((occ) => {
+                              const style = tutorStyle(occ.cls.tutor);
+                              const tutorName = occ.cls.tutor?.name ?? "未安排導師";
+                              const isDragging = draggingKey === occ.key;
+                              const kindBadge =
+                                occ.kind === "extra"
+                                  ? "📌 單日"
+                                  : occ.kind === "exception"
+                                    ? "↔️ 改期"
+                                    : null;
                               return (
                                 <div
-                                  key={lesson.key}
-                                  className={`rounded border border-l-2 border-slate-200 bg-white px-1.5 py-1 text-[11px] leading-tight shadow-sm ${style.accent}`}
+                                  key={occ.key}
+                                  role="button"
+                                  tabIndex={0}
+                                  data-testid="lesson-chip"
+                                  data-schedule-id={occ.scheduleId ?? occ.id}
+                                  data-occurrence-kind={occ.kind}
+                                  data-occurrence-id={occ.id}
+                                  data-date-key={occ.dateKey}
+                                  data-weekday={occ.weekday}
+                                  data-start={occ.startTime}
+                                  data-end={occ.endTime}
+                                  data-tutor={tutorName}
+                                  onPointerDown={(ev) => beginDrag(ev, occ)}
+                                  onClick={(ev) => ev.stopPropagation()}
+                                  onKeyDown={(ev) => handleChipKeyDown(ev, occ)}
+                                  title={`${occ.cls.course.name}／${occ.cls.name}・${tutorName}・${occ.startTime}–${occ.endTime}（撳一下改時間／複製，拖去另一日只影響嗰日）`}
+                                  className={`w-full cursor-grab touch-none select-none rounded border border-l-2 border-slate-200 bg-white px-1.5 py-1 text-left text-[11px] leading-tight shadow-sm active:cursor-grabbing ${style.accent} ${
+                                    isDragging ? "opacity-30" : ""
+                                  }`}
                                 >
-                                  <div className="truncate font-mono text-[10px] font-medium text-slate-600">
-                                    ⏰ {slotLabel(lesson)}
+                                  <div className="flex items-center gap-1">
+                                    <span className="truncate font-mono text-[10px] font-medium text-slate-600">
+                                      ⏰ {slotLabel(occ)}
+                                    </span>
+                                    {kindBadge && (
+                                      <span className="ml-auto shrink-0 rounded bg-slate-100 px-1 text-[9px] font-medium text-slate-500">
+                                        {kindBadge}
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="truncate font-medium text-slate-900">
-                                    📚 {lesson.cls.course.name}
+                                    📚 {occ.cls.course.name}
                                   </div>
                                   <div className="truncate text-slate-600">
-                                    🏫 {lesson.cls.name}
+                                    🏫 {occ.cls.name}
                                   </div>
                                   <span
                                     className={`mt-0.5 inline-flex max-w-full items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${style.chip}`}
                                   >
                                     <span aria-hidden="true">
-                                      {tutorEmoji(lesson.cls.tutor)}
+                                      {tutorEmoji(occ.cls.tutor)}
                                     </span>
-                                    <span className="truncate">
-                                      {lesson.cls.tutor?.name ?? "未安排導師"}
-                                    </span>
+                                    <span className="truncate">{tutorName}</span>
                                   </span>
                                 </div>
                               );
                             })}
-                            {hiddenCount > 0 && (
-                              <div className="rounded bg-slate-100 px-1.5 py-0.5 text-center text-[10px] font-medium text-slate-600">
-                                +{hiddenCount} 堂
-                              </div>
-                            )}
                           </div>
                         )}
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
               </div>
             </div>
-          </section>
-
-          {/* 每週時間表（Apple Calendar 式時間格：拖拉／改長度／手動設定） */}
-          <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-semibold text-slate-900">🗓️ 每週時間表</h2>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  data-testid="week-prev"
-                  onClick={() => shiftWeek(-1)}
-                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
-                >
-                  ◀️ 上週
-                </button>
-                <span
-                  data-testid="week-range-label"
-                  className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 font-mono text-xs font-semibold text-blue-700"
-                >
-                  📅 {weekRangeLabel}
-                </span>
-                <button
-                  type="button"
-                  data-testid="week-next"
-                  onClick={() => shiftWeek(1)}
-                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
-                >
-                  下週 ▶️
-                </button>
-                <button
-                  type="button"
-                  onClick={goToToday}
-                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
-                >
-                  📍 本週
-                </button>
-              </div>
-              <span className="text-xs text-slate-500">
-                🖱️ 拖動改日子／時間・拉底邊改長度・撳空白位新增
-              </span>
-            </div>
-
-            {notice && (
-              <div
-                role="status"
-                data-testid="timetable-notice"
-                className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
-                  notice.kind === "error"
-                    ? "border-amber-300 bg-amber-50 text-amber-800"
-                    : notice.kind === "busy"
-                      ? "border-slate-200 bg-slate-50 text-slate-600"
-                      : "border-emerald-300 bg-emerald-50 text-emerald-800"
-                }`}
-              >
-                {notice.text}
-              </div>
-            )}
-
-            <div
-              className="max-h-[70vh] overflow-auto rounded-lg border border-slate-200"
-              data-testid="week-grid-scroll"
-            >
-              <div className="min-w-[980px]">
-                {/* sticky 星期 header */}
-                <div className="sticky top-0 z-30 flex border-b border-slate-200 bg-white">
-                  <div className="sticky left-0 z-40 w-14 shrink-0 border-r border-slate-200 bg-white px-1 py-2 text-center text-[10px] font-medium text-slate-400">
-                    ⏰
-                  </div>
-                  {weekDays.map(({ weekday, date }) => {
-                    const isToday = dateKey(date) === todayKey;
-                    const isSelected = dateKey(date) === selectedKey;
-                    return (
-                      <button
-                        key={weekday}
-                        type="button"
-                        onClick={() => selectDate(date)}
-                        data-testid={`week-header-${weekday}`}
-                        className={`min-w-0 flex-1 border-r border-slate-200 px-1 py-1.5 text-center transition-colors last:border-r-0 ${
-                          isToday
-                            ? "bg-blue-100 text-blue-800"
-                            : isSelected
-                              ? "bg-slate-100 text-slate-800"
-                              : "bg-white text-slate-600 hover:bg-slate-50"
-                        }`}
-                        title={`睇 ${dateLabel(date)} 嘅堂`}
-                      >
-                        <div className="truncate text-xs font-semibold">
-                          📅 {weekdayName(weekday)}
-                        </div>
-                        <div className="flex items-center justify-center gap-1 text-[10px]">
-                          <span
-                            className={
-                              isToday ? "font-semibold text-blue-700" : "text-slate-500"
-                            }
-                          >
-                            {date.getMonth() + 1}/{date.getDate()}
-                          </span>
-                          {isToday && (
-                            <span className="rounded-full bg-blue-600 px-1.5 py-0.5 text-[9px] text-white">
-                              今日
-                            </span>
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* 時間格 body */}
-                <div className="flex">
-                  {/* 左邊時間尺 */}
-                  <div
-                    className="sticky left-0 z-20 w-14 shrink-0 border-r border-slate-200 bg-white"
-                    style={{ height: totalHeight }}
-                  >
-                    <div className="relative h-full">
-                      {hourMarks.map((h) => (
-                        <div
-                          key={h}
-                          className="absolute right-1 font-mono text-[10px] text-slate-400"
-                          style={{
-                            top: (h * 60 - rangeStart) * PX_PER_MIN,
-                            transform: h === 0 ? "translateY(2px)" : "translateY(-50%)",
-                          }}
-                        >
-                          {String(h).padStart(2, "0")}:00
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* 星期一 → 星期日 7 欄 */}
-                  <div
-                    ref={gridRef}
-                    data-testid="week-grid"
-                    data-range-start={rangeStart}
-                    className="relative flex min-w-0 flex-1 select-none"
-                    style={{ height: totalHeight }}
-                  >
-                    {weekDays.map(({ weekday, date }) => {
-                      const isToday = dateKey(date) === todayKey;
-                      const colLessons = weekLessons.filter(
-                        (lesson) => lesson.weekday === weekday,
-                      );
-                      return (
-                        <div
-                          key={weekday}
-                          data-weekday-col={weekday}
-                          onClick={(e) => handleColumnClick(e, weekday)}
-                          className={`relative min-w-0 flex-1 border-r border-slate-200 last:border-r-0 ${
-                            isToday ? "bg-blue-50/60" : "bg-white"
-                          }`}
-                          style={GRID_LINES_BG}
-                        >
-                          {colLessons.map((lesson) => {
-                            const style = tutorStyle(lesson.cls.tutor);
-                            const pos = positionByKey.get(lesson.key) ?? {
-                              col: 0,
-                              cols: 1,
-                            };
-                            const s = toMinutes(lesson.startTime);
-                            const e = toMinutes(lesson.endTime);
-                            const top = (s - rangeStart) * PX_PER_MIN;
-                            const height = Math.max(24, (e - s) * PX_PER_MIN);
-                            const isDragging =
-                              dragPreview?.scheduleId === lesson.scheduleId;
-                            const tutorName =
-                              lesson.cls.tutor?.name ?? "未安排導師";
-                            return (
-                              <div
-                                key={lesson.key}
-                                data-testid="calendar-block"
-                                data-schedule-id={lesson.scheduleId}
-                                data-weekday={weekday}
-                                data-start={lesson.startTime}
-                                data-end={lesson.endTime}
-                                data-tutor={tutorName}
-                                onPointerDown={(ev) =>
-                                  beginDrag(ev, lesson, "move")
-                                }
-                                onPointerMove={handleDragMove}
-                                onPointerUp={handleDragEnd}
-                                onPointerCancel={handleDragCancel}
-                                onClick={(ev) => ev.stopPropagation()}
-                                title={`${lesson.cls.course.name}／${lesson.cls.name}・${tutorName}・${lesson.startTime}–${lesson.endTime}（撳一下手動設定時間，拖動改日子／時間）`}
-                                className={`group absolute z-10 cursor-grab touch-none select-none overflow-hidden rounded-lg border px-1.5 py-1 text-left text-[10px] leading-tight shadow-sm active:cursor-grabbing ${style.chip} ${
-                                  isDragging ? "opacity-30" : ""
-                                }`}
-                                style={{
-                                  top,
-                                  height,
-                                  left: `calc(${(pos.col / pos.cols) * 100}% + 2px)`,
-                                  width: `calc(${100 / pos.cols}% - 4px)`,
-                                }}
-                              >
-                                <div className="truncate font-mono text-[10px] font-semibold">
-                                  ⏰ {lesson.startTime}–{lesson.endTime}
-                                </div>
-                                <div className="truncate font-semibold">
-                                  📚 {lesson.cls.course.name}
-                                </div>
-                                <div className="truncate opacity-90">
-                                  🏫 {lesson.cls.name}
-                                </div>
-                                <div className="truncate font-medium">
-                                  {tutorEmoji(lesson.cls.tutor)} {tutorName}
-                                </div>
-                                {height >= 76 && lesson.cls.room && (
-                                  <div className="truncate opacity-80">
-                                    🚪 {lesson.cls.room}
-                                  </div>
-                                )}
-                                {/* 底邊 handle：拉上拉落改長度 */}
-                                <div
-                                  data-testid="resize-handle"
-                                  onPointerDown={(ev) =>
-                                    beginDrag(ev, lesson, "resize")
-                                  }
-                                  className="absolute inset-x-0 bottom-0 flex h-2 cursor-ns-resize touch-none items-center justify-center"
-                                  title="拉底邊改長度"
-                                >
-                                  <span className="h-0.5 w-6 rounded-full bg-current opacity-30 group-hover:opacity-60" />
-                                </div>
-                              </div>
-                            );
-                          })}
-
-                          {/* 拖拉中嘅預覽 ghost */}
-                          {dragPreview &&
-                            dragPreview.weekday === weekday &&
-                            (() => {
-                              const pv = dragPreview;
-                              const st = tutorStyle(pv.lesson.cls.tutor);
-                              const top =
-                                (pv.startMin - rangeStart) * PX_PER_MIN;
-                              const height = Math.max(
-                                24,
-                                (pv.endMin - pv.startMin) * PX_PER_MIN,
-                              );
-                              return (
-                                <div
-                                  data-testid="calendar-preview"
-                                  className={`pointer-events-none absolute z-20 overflow-hidden rounded-lg border-2 border-dashed px-1.5 py-1 text-[10px] font-semibold leading-tight shadow-md ${st.chip}`}
-                                  style={{
-                                    top,
-                                    height,
-                                    left: 2,
-                                    right: 2,
-                                  }}
-                                >
-                                  <div className="truncate font-mono">
-                                    ⏰ {toHHMM(pv.startMin)}–{toHHMM(pv.endMin)}
-                                  </div>
-                                  <div className="truncate">
-                                    📚 {pv.lesson.cls.course.name}
-                                  </div>
-                                  <div className="truncate">
-                                    {pv.mode === "move" ? "↔️ 搬去" : "↕️ 改長度"}{" "}
-                                    {weekdayName(pv.weekday)}
-                                  </div>
-                                </div>
-                              );
-                            })()}
-
-                          {/* 現在時間紅線（只喺今日嗰欄） */}
-                          {isToday &&
-                            weekContainsToday &&
-                            nowInRange &&
-                            nowMinutes !== null && (
-                              <div
-                                data-testid="now-line"
-                                className="pointer-events-none absolute inset-x-0 z-20"
-                                style={{
-                                  top: (nowMinutes - rangeStart) * PX_PER_MIN,
-                                }}
-                              >
-                                <div className="relative h-0.5 bg-red-500">
-                                  <span className="absolute -left-0.5 -top-1 h-2.5 w-2.5 rounded-full bg-red-500" />
-                                  <span className="absolute -top-4 right-1 rounded bg-red-500 px-1 text-[9px] font-semibold text-white">
-                                    ⏰ {toHHMM(nowMinutes)}
-                                  </span>
-                                </div>
-                              </div>
-                            )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* 手動設定時間面板（撳堂 或 撳空白位） */}
-            {panel && (
-              <div
-                role="dialog"
-                aria-label={
-                  panel.mode === "edit" ? "手動設定時間" : "新增課堂時間"
-                }
-                data-testid="time-panel"
-                className="fixed inset-x-3 bottom-3 z-50 mx-auto max-w-sm space-y-3 rounded-xl border border-slate-300 bg-white p-4 text-sm shadow-2xl sm:inset-x-auto sm:right-6 sm:bottom-6 sm:w-[340px]"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="font-semibold text-slate-900">
-                    {panel.mode === "edit"
-                      ? "✏️ 手動設定時間"
-                      : "➕ 新增課堂時間"}
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPanel(null);
-                      setPanelError(null);
-                    }}
-                    className="rounded px-1.5 py-0.5 text-slate-500 hover:bg-slate-100"
-                    aria-label="取消"
-                  >
-                    ✖️
-                  </button>
-                </div>
-
-                {panel.mode === "edit" ? (
-                  panelClass && (
-                    <div
-                      className={`rounded-lg border border-l-4 border-slate-200 bg-white p-2 text-xs ${tutorStyle(panelClass.tutor).accent}`}
-                    >
-                      <div className="font-medium text-slate-900">
-                        📚 {panelClass.course.name}
-                      </div>
-                      <div className="text-slate-600">🏫 {panelClass.name}</div>
-                      <span
-                        className={`mt-1 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium ${tutorStyle(panelClass.tutor).chip}`}
-                      >
-                        {tutorEmoji(panelClass.tutor)}{" "}
-                        {panelClass.tutor?.name ?? "未安排導師"}
-                      </span>
-                    </div>
-                  )
-                ) : (
-                  <label className="block space-y-1">
-                    <span className="text-xs font-medium text-slate-600">
-                      班別
-                    </span>
-                    <select
-                      data-testid="panel-class-select"
-                      value={panel.classId}
-                      onChange={(e) =>
-                        setPanel({ ...panel, classId: e.target.value })
-                      }
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
-                    >
-                      {activeClasses.map((cls) => (
-                        <option key={cls.id} value={cls.id}>
-                          {cls.course.name} · {cls.name} ·{" "}
-                          {cls.tutor?.name ?? "未安排導師"}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="col-span-2 block space-y-1">
-                    <span className="text-xs font-medium text-slate-600">
-                      星期
-                    </span>
-                    <select
-                      data-testid="panel-weekday-select"
-                      value={panel.weekday}
-                      onChange={(e) =>
-                        setPanel({ ...panel, weekday: Number(e.target.value) })
-                      }
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
-                    >
-                      {WEEK_ORDER.map((w) => (
-                        <option key={w} value={w}>
-                          {weekdayName(w)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-xs font-medium text-slate-600">
-                      開始時間
-                    </span>
-                    <input
-                      type="time"
-                      data-testid="panel-start-time"
-                      value={panel.startTime}
-                      onChange={(e) =>
-                        setPanel({ ...panel, startTime: e.target.value })
-                      }
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono text-sm"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-xs font-medium text-slate-600">
-                      結束時間
-                    </span>
-                    <input
-                      type="time"
-                      data-testid="panel-end-time"
-                      value={panel.endTime}
-                      onChange={(e) =>
-                        setPanel({ ...panel, endTime: e.target.value })
-                      }
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono text-sm"
-                    />
-                  </label>
-                </div>
-
-                {panelError && (
-                  <div
-                    role="alert"
-                    data-testid="panel-error"
-                    className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800"
-                  >
-                    ⚠️ {panelError}
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="panel-save"
-                    onClick={handlePanelSave}
-                    disabled={saving}
-                    className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60"
-                  >
-                    {saving
-                      ? "⏳ 儲存中…"
-                      : panel.mode === "edit"
-                        ? "💾 儲存時間"
-                        : "➕ 新增課堂"}
-                  </button>
-                  {panel.mode === "edit" && (
-                    <button
-                      type="button"
-                      data-testid="panel-delete"
-                      onClick={handlePanelDelete}
-                      disabled={saving}
-                      className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-sm font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-60"
-                    >
-                      🗑️ 刪除呢節
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    data-testid="panel-cancel"
-                    onClick={() => {
-                      setPanel(null);
-                      setPanelError(null);
-                    }}
-                    disabled={saving}
-                    className="ml-auto rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-                  >
-                    ✖️ 取消
-                  </button>
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* 每日堂表（day view） */}
-          <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-semibold text-slate-900">📆 每日堂表</h2>
-              <span className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-mono text-xs font-medium text-blue-700">
-                {dateLabel(selectedDate)}
-              </span>
-              <div className="ml-auto flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => selectDate(addDays(selectedDate, -1))}
-                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
-                >
-                  ◀️ 上一日
-                </button>
-                <button
-                  type="button"
-                  onClick={goToToday}
-                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
-                >
-                  📍 今日
-                </button>
-                <button
-                  type="button"
-                  onClick={() => selectDate(addDays(selectedDate, 1))}
-                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
-                >
-                  下一日 ▶️
-                </button>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {WEEK_ORDER.map((weekday) => {
-                const active = weekday === selectedWeekday;
-                return (
-                  <button
-                    key={weekday}
-                    type="button"
-                    onClick={() => selectDate(dateInWeekOf(selectedDate, weekday))}
-                    aria-pressed={active}
-                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                      active
-                        ? "border-blue-600 bg-blue-600 text-white"
-                        : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                    }`}
-                  >
-                    📅 {weekdayName(weekday)}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
-              <span className="font-medium">👥 呢日有堂嘅導師（{dayTutors.length}）：</span>
-              {dayTutors.length === 0 ? (
-                <span className="text-slate-400">冇</span>
-              ) : (
-                dayTutors.map((t) => (
-                  <span
-                    key={t.id}
-                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium ${tutorStyle(t).chip}`}
-                  >
-                    {tutorEmoji(t)} {t.name}
-                  </span>
-                ))
-              )}
-              <span className="ml-auto text-slate-500">
-                📚 共 {dayLessons.length} 堂
-              </span>
-            </div>
-
-            {dayLessons.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-slate-300 px-4 py-8 text-center text-sm text-slate-500">
-                呢日冇堂 🎉
-              </div>
-            ) : (
-              <ul className="space-y-2">
-                {dayLessons.map((lesson) => {
-                  const cls = lesson.cls;
-                  const style = tutorStyle(cls.tutor);
-                  const tutorDetail = cls.tutor
-                    ? tutorMap.get(cls.tutor.id) ?? cls.tutor
-                    : null;
-                  return (
-                    <li
-                      key={lesson.key}
-                      className={`rounded-lg border border-l-4 border-slate-200 bg-white p-3 text-sm shadow-sm ${style.accent}`}
-                    >
-                      <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-                        <div className="w-28 shrink-0 font-mono text-sm font-semibold text-slate-900">
-                          ⏰ {slotLabel(lesson)}
-                        </div>
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="font-medium text-slate-900">
-                            📚 {cls.course.name}
-                          </div>
-                          <div className="text-xs text-slate-600">
-                            🏫 {cls.name}
-                            <span className="ml-2 font-mono text-[11px] text-slate-400">
-                              {cls.code}
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                            {tutorDetail ? (
-                              <>
-                                <span
-                                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium ${style.chip}`}
-                                >
-                                  {tutorEmoji(tutorDetail)} {tutorDetail.name}
-                                  <span className="font-mono text-[10px] opacity-70">
-                                    {tutorDetail.tutorNo}
-                                  </span>
-                                </span>
-                                {tutorDetail.speciality && (
-                                  <span className="text-slate-600">
-                                    🎯 {tutorDetail.speciality}
-                                  </span>
-                                )}
-                                {tutorDetail.phone && (
-                                  <span className="text-slate-600">
-                                    📞 {tutorDetail.phone}
-                                  </span>
-                                )}
-                              </>
-                            ) : (
-                              <span
-                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 ${style.chip}`}
-                              >
-                                ❓ 未安排導師
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
-                            <span>🚪 課室：{cls.room ?? "未設定課室"}</span>
-                            <span>
-                              👥 已報：{cls._count.enrollments}
-                              {cls.capacity ? ` / ${cls.capacity}` : ""}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
           </section>
         </>
+      )}
+
+      {/* 跟住 pointer 嘅拖拉 ghost（pointer-events-none，唔會擋住 elementFromPoint） */}
+      {ghost && (
+        <div
+          data-testid="drag-ghost"
+          className={`pointer-events-none fixed z-[60] max-w-[220px] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-lg border-2 border-dashed px-2 py-1 text-[11px] font-semibold leading-tight shadow-xl ${
+            tutorStyle(ghost.occ.cls.tutor).chip
+          }`}
+          style={{ left: ghost.x, top: ghost.y }}
+        >
+          <div className="truncate font-mono">⏰ {slotLabel(ghost.occ)}</div>
+          <div className="truncate">📚 {ghost.occ.cls.course.name}</div>
+          <div className="truncate">🏫 {ghost.occ.cls.name}</div>
+          <div className="truncate">
+            {dropDateKey
+              ? `↔️ 搬去 ${shortDateLabel(parseDateKey(dropDateKey) ?? new Date())}`
+              : "↔️ 拖去另一日"}
+          </div>
+        </div>
+      )}
+
+      {/* 手動設定時間 / 新增課堂面板（撳堂 或 撳空白位） */}
+      {panel && (
+        <div
+          role="dialog"
+          aria-label={panel.mode === "edit" ? "手動設定時間" : "新增課堂時間"}
+          data-testid="time-panel"
+          className="fixed inset-x-3 bottom-3 z-50 mx-auto max-w-sm space-y-3 rounded-xl border border-slate-300 bg-white p-4 text-sm shadow-2xl sm:inset-x-auto sm:right-6 sm:bottom-6 sm:w-[340px]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-semibold text-slate-900">
+              {panel.mode === "edit" ? "✏️ 手動設定時間" : "➕ 新增課堂時間"}
+            </h3>
+            <button
+              type="button"
+              onClick={closePanel}
+              className="rounded px-1.5 py-0.5 text-slate-500 hover:bg-slate-100"
+              aria-label="取消"
+            >
+              ✖️
+            </button>
+          </div>
+
+          {panel.mode === "edit" ? (
+            panelClass && (
+              <div
+                className={`rounded-lg border border-l-4 border-slate-200 bg-white p-2 text-xs ${tutorStyle(panelClass.tutor).accent}`}
+              >
+                <div className="font-medium text-slate-900">
+                  📚 {panelClass.course.name}
+                </div>
+                <div className="text-slate-600">🏫 {panelClass.name}</div>
+                <span
+                  className={`mt-1 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium ${tutorStyle(panelClass.tutor).chip}`}
+                >
+                  {tutorEmoji(panelClass.tutor)}{" "}
+                  {panelClass.tutor?.name ?? "未安排導師"}
+                </span>
+                <div className="mt-1 text-[11px] text-slate-500">
+                  {panel.occ.kind === "extra"
+                    ? "📌 單日落堂：只影響呢一日"
+                    : panel.occ.kind === "exception"
+                      ? `↔️ 改期堂：原本 ${panel.occ.originalDateKey}`
+                      : "🔁 循環堂：改動只影響呢一日，其他星期唔變"}
+                </div>
+              </div>
+            )
+          ) : (
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-600">班別</span>
+              <select
+                data-testid="panel-class-select"
+                value={panel.classId}
+                onChange={(e) => setPanel({ ...panel, classId: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
+              >
+                {activeClasses.map((cls) => (
+                  <option key={cls.id} value={cls.id}>
+                    {cls.course.name} · {cls.name} ·{" "}
+                    {cls.tutor?.name ?? "未安排導師"}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="col-span-2 block space-y-1">
+              <span className="text-xs font-medium text-slate-600">星期</span>
+              <select
+                data-testid="panel-weekday-select"
+                value={panel.date.getDay()}
+                onChange={(e) =>
+                  setPanel({
+                    ...panel,
+                    date: nearestDateWithWeekday(panel.date, Number(e.target.value)),
+                  })
+                }
+                className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
+              >
+                {WEEK_ORDER.map((w) => (
+                  <option key={w} value={w}>
+                    {weekdayName(w)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-600">開始時間</span>
+              <input
+                type="time"
+                data-testid="panel-start-time"
+                value={panel.startTime}
+                onChange={(e) =>
+                  setPanel({ ...panel, startTime: e.target.value })
+                }
+                className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono text-sm"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-600">結束時間</span>
+              <input
+                type="time"
+                data-testid="panel-end-time"
+                value={panel.endTime}
+                onChange={(e) =>
+                  setPanel({ ...panel, endTime: e.target.value })
+                }
+                className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono text-sm"
+              />
+            </label>
+          </div>
+
+          {panelError && (
+            <div
+              role="alert"
+              data-testid="panel-error"
+              className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800"
+            >
+              ⚠️ {panelError}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="panel-save"
+              onClick={handlePanelSave}
+              disabled={saving}
+              className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60"
+            >
+              {saving
+                ? "⏳ 儲存中…"
+                : panel.mode === "edit"
+                  ? "💾 儲存時間"
+                  : "➕ 新增課堂"}
+            </button>
+            {panel.mode === "edit" && (
+              <>
+                <button
+                  type="button"
+                  data-testid="panel-delete"
+                  onClick={handlePanelDelete}
+                  disabled={saving}
+                  className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-sm font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-60"
+                >
+                  🗑️ 刪除呢節
+                </button>
+                <button
+                  type="button"
+                  data-testid="panel-copy"
+                  onClick={handlePanelCopy}
+                  disabled={saving}
+                  className="rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-60"
+                >
+                  📋 複製課堂
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              data-testid="panel-cancel"
+              onClick={closePanel}
+              disabled={saving}
+              className="ml-auto rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+            >
+              ✖️ 取消
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );
