@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
 import { signIn } from "next-auth/react";
 import { deriveDraftKey, setDraftKey } from "@/lib/crypto";
 import { friendlyError } from "@/lib/display";
@@ -151,6 +152,12 @@ export function LoginForm() {
       <Button type="submit" variant="primary" loading={loading} className="w-full">
         {loading ? "⏳ 登入中…" : "🔐 登入"}
       </Button>
+      <Link
+        href="/setup/accounts"
+        className="block w-full text-center rounded-lg border border-slate-300 bg-white text-slate-700 py-2 text-sm font-medium hover:bg-slate-50"
+      >
+        ⚙️ 幫人開帳號（Setup Token）
+      </Link>
       <p className="text-sm text-center">
         <a href="/forgot-password" className="text-blue-600 hover:underline">
           🔑 忘記密碼？

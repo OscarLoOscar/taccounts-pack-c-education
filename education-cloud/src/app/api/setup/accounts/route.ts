@@ -7,7 +7,12 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/auth";
-import { exceedsBodyLimit, getClientIp, isSameOriginRequest } from "@/server/security";
+import {
+  exceedsBodyLimit,
+  getClientIp,
+  isSameOriginRequest,
+  timingSafeEqualString,
+} from "@/server/security";
 import { rateLimit } from "@/server/rate-limit";
 import {
   AccountExistsError,
@@ -15,6 +20,7 @@ import {
   InvalidAccountInputError,
   createAccountByFirstUser,
   createOpenInviteByFirstUser,
+  getFirstUser,
 } from "@/server/first-user-account";
 
 const MAX_ATTEMPTS = 30;
@@ -34,13 +40,39 @@ export async function POST(req: NextRequest) {
   }
 
   const session = await auth();
-  const actorUserId = session?.user?.id;
+  const body = await req.json().catch(() => ({}));
+  let actorUserId: string | null = session?.user?.id ?? null;
+  let companyId: string | null = session?.activeCompanyId ?? null;
+
+  // 用 Setup Token（同 /setup 首次安裝同一條金鑰）解鎖：以「第一個用戶」身份幫人開帳號
+  const providedToken = typeof body.setupToken === "string" ? body.setupToken : "";
+  if (!actorUserId || providedToken) {
+    if (providedToken) {
+      const envToken = process.env.SETUP_TOKEN ?? "";
+      if (!envToken) {
+        return NextResponse.json(
+          { code: "BAD_TOKEN", message: "系統未設定 SETUP_TOKEN，請用第一個用戶登入" },
+          { status: 403 },
+        );
+      }
+      if (!timingSafeEqualString(providedToken, envToken)) {
+        return NextResponse.json(
+          { code: "BAD_TOKEN", message: "安裝金鑰（Setup Token）錯誤" },
+          { status: 403 },
+        );
+      }
+      const first = await getFirstUser();
+      if (!first) {
+        return NextResponse.json({ code: "NOT_SETUP", message: "系統未安裝" }, { status: 409 });
+      }
+      actorUserId = first.id;
+      companyId = null; // 由第一個用戶所屬公司解析
+    }
+  }
   if (!actorUserId) {
-    return NextResponse.json({ code: "UNAUTHORIZED", message: "請先登入" }, { status: 401 });
+    return NextResponse.json({ code: "UNAUTHORIZED", message: "請先登入或用 Setup Token" }, { status: 401 });
   }
 
-  const body = await req.json().catch(() => ({}));
-  const companyId = session.activeCompanyId ?? null;
   const role = body.role;
 
   try {
