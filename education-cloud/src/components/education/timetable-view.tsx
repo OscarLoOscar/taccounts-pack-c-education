@@ -1113,7 +1113,16 @@ export function TimetableView() {
                         {cellOccs.length === 0 ? (
                           <span className="text-[11px] text-slate-300">—</span>
                         ) : (
-                          <div className="space-y-1">
+                          <div
+                            data-testid="day-lessons"
+                            data-scrollable={cellOccs.length > 2 ? "true" : undefined}
+                            onWheel={(e) => e.stopPropagation()}
+                            className={`space-y-1 ${
+                              cellOccs.length > 2
+                                ? "max-h-[142px] overflow-y-auto overscroll-contain pr-0.5 [scrollbar-width:thin]"
+                                : ""
+                            }`}
+                          >
                             {cellOccs.map((occ) => {
                               const style = tutorStyle(occ.cls.tutor);
                               const tutorName = occ.cls.tutor?.name ?? "未安排導師";
