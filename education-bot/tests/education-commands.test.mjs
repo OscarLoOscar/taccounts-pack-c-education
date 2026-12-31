@@ -54,51 +54,11 @@ test('normalises Chinese education commands into canonical education vocabulary'
   }
 });
 
-function makeHarness(responder) {
-  const calls = [];
-  const media = [];
-  const texts = [];
-  const commands = createEducationCommands({
-    runAcc: async (args) => {
-      calls.push(args);
-      return responder(args);
-    },
-    sendWhatsAppMedia: async (payload) => {
-      media.push(payload);
-    },
-    sendWhatsAppText: async (payload) => {
-      texts.push(payload);
-    },
-    chatTarget: () => '+85298765432',
-    currentCompanyCode: async () => 'TEST01',
-    log: () => {},
-    errorMessage: (error) => (error instanceof Error ? error.message : String(error)),
-    DEFAULT_ACCOUNT_ID: 'test01',
-  });
-  return { commands, calls, media, texts };
-}
-
-test('education command handler: role gating and canonical CLI calls', async () => {
+test('education command handler: role gating and cloud-only writes', async () => {
   const calls = [];
   const commands = createEducationCommands({
     runAcc: async (args) => {
       calls.push(args);
-      if (args[1] === 'tuition' && args[2] === 'list') {
-        return {
-          invoices: [
-            {
-              invoice_number: 'INV-20261101-001-01',
-              student_name: 'Chan Siu Ming',
-              course_name: 'English Grammar',
-              period: '2026-11',
-              status: 'issued',
-              total_cents: 108000,
-              balance_cents: 108000,
-            },
-          ],
-          summary: { count: 1, totalOutstandingCents: 108000 },
-        };
-      }
       return {};
     },
     sendWhatsAppMedia: async () => {},
@@ -109,118 +69,35 @@ test('education command handler: role gating and canonical CLI calls', async () 
     DEFAULT_ACCOUNT_ID: 'test01',
   });
 
-  // Viewer / report reader can read, but cannot mutate.
-  const read = await commands.handleEducationCommand('/education list 2026-11', {}, {}, {
-    company: 'TEST01',
-    reportReader: true,
-  });
-  assert.match(read.text, /INV-20261101-001-01/);
-  assert.deepEqual(calls.at(-1), [
-    'education',
-    'tuition',
-    'list',
-    '--period',
-    '2026-11',
-    '--company',
-    'TEST01',
-    '--json',
-  ]);
-
   const denied = await commands.handleEducationCommand('/education generate 2026-11', {}, {}, {
     company: 'TEST01',
     reportReader: true,
   });
   assert.match(denied.text, /⛔/);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 0);
 
-  const deniedGroup = await commands.handleEducationCommand('/education list', {}, {}, {
-    company: null,
-    isGroup: true,
-    accountingAdmin: true,
+  const prev = {
+    url: process.env.EDUCATION_CLOUD_URL,
+    key: process.env.EDUCATION_CLOUD_KEY_ID,
+    secret: process.env.EDUCATION_CLOUD_SECRET,
+  };
+  delete process.env.EDUCATION_CLOUD_URL;
+  delete process.env.EDUCATION_CLOUD_KEY_ID;
+  delete process.env.EDUCATION_CLOUD_SECRET;
+  const noCloud = await commands.handleEducationCommand('/education list 2026-11', {}, {}, {
+    company: 'TEST01',
+    reportReader: true,
   });
-  assert.match(deniedGroup.text, /未綁定公司/);
+  assert.match(noCloud.text, /EDUCATION_CLOUD/);
+  assert.equal(calls.length, 0);
+  if (prev.url) process.env.EDUCATION_CLOUD_URL = prev.url;
+  if (prev.key) process.env.EDUCATION_CLOUD_KEY_ID = prev.key;
+  if (prev.secret) process.env.EDUCATION_CLOUD_SECRET = prev.secret;
 });
 
-test('education command handler: receipt confirm, generate and PDF delivery', async () => {
-  const { commands, calls, media } = makeHarness((args) => {
-    if (args[1] === 'tuition' && args[2] === 'generate') {
-      return {
-        period: '2026-11',
-        created: [
-          {
-            id: 'tin_1',
-            invoice_number: 'INV-20261101-001-01',
-            student_name: 'Chan Siu Ming',
-            total_cents: 108000,
-          },
-        ],
-        existing: [],
-        errors: [],
-        pdfPaths: [{ id: 'INV-20261101-001-01', pdf: '/tmp/INV.pdf' }],
-      };
-    }
-    if (args[1] === 'receipt' && args[2] === 'confirm') {
-      return {
-        receipt: { id: 'tinr_1', status: 'confirmed' },
-        paymentNumber: 'RCT-20261105-001-01',
-        invoiceNumber: 'INV-20261101-001-01',
-        receiptPdfPath: '/tmp/RCT.pdf',
-      };
-    }
-    if (args[1] === 'receipt' && args[2] === 'ingest') {
-      return {
-        duplicate: false,
-        receipt: {
-          id: 'tinr_1',
-          status: 'pending',
-          amount_cents: 108000,
-          payment_date: '2026-11-05',
-          payer_name: 'Chan Tai Man',
-          invoice_number: 'INV-20261101-001-01',
-          match_method: 'name_amount',
-        },
-        match: { method: 'name_amount', confidence: 0.9 },
-      };
-    }
-    return {};
-  });
-
-  const generated = await commands.handleEducationCommand(
-    '/education generate 2026-11',
-    { accountId: 'test01' },
-    {},
-    { company: 'TEST01', accountingAdmin: true },
-  );
-  assert.match(generated.text, /學費出單 2026-11/);
-  assert.match(generated.text, /新出：1/);
-  assert.equal(calls[0][0], 'education');
-  assert.ok(calls[0].includes('--pdf'));
-  assert.equal(media.length, 1);
-  assert.equal(media[0].mediaPath, '/tmp/INV.pdf');
-  assert.match(media[0].caption, /學費單 INV-20261101-001-01/);
-
-  const photo = await commands.handleReceiptPhoto({
-    company: 'TEST01',
-    imagePath: '/tmp/receipt.png',
-    target: '+85298765432',
-    accountId: 'test01',
-  });
-  assert.match(photo.text, /收據核對/);
-  assert.match(photo.text, /\/收據核對 確認 tinr_1/);
-  assert.equal(calls[1][2], 'ingest');
-
-  const confirmed = await commands.handleEducationCommand(
-    '/education receipt-confirm tinr_1',
-    { accountId: 'test01' },
-    {},
-    { company: 'TEST01', accountingAdmin: true },
-  );
-  assert.match(confirmed.text, /已確認收據 tinr_1/);
-  assert.equal(calls[2][2], 'confirm');
-  assert.ok(calls[2].includes('--pdf'));
-  assert.equal(media.at(-1).mediaPath, '/tmp/RCT.pdf');
-
+test('education receipt caption detection', () => {
   assert.equal(isEducationReceiptCaption('學費收據'), true);
   assert.equal(isEducationReceiptCaption('收據核對'), true);
+  assert.equal(isEducationReceiptCaption('過數紙'), true);
   assert.equal(isEducationReceiptCaption('入貨'), false);
 });

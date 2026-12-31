@@ -12,10 +12,17 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/icons";
 import { friendlyError } from "@/lib/display";
 import {
+  classDisplayName,
+  classKindLabel,
+  resolveRoom,
+  seasonLabel,
+} from "@/lib/class-timetable";
+import {
   ErrorNote,
   WEEKDAY_LABEL,
   downloadBase64Pdf,
 } from "@/components/education/shared";
+import { WeeklyScheduleList } from "@/components/education/weekly-schedule-list";
 
 /** 每週欄位次序：星期一 → 星期日（對應 JS Date.getDay() 0=日） */
 const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0] as const;
@@ -28,13 +35,14 @@ function shortDateLabel(date: Date): string {
   return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
-type ScheduleItem = { id: string; weekday: number; startTime: string; endTime: string };
+type ScheduleItem = { id: string; weekday: number; startTime: string; endTime: string; room?: string | null };
 
 type LessonClass = {
   id: string;
   name: string;
   code: string;
   room: string | null;
+  kind?: string | null;
   capacity: number | null;
   course: { id: string; name: string; code: string };
   tutor: {
@@ -108,6 +116,7 @@ type PanelState =
       startTime: string;
       endTime: string;
       note: string;
+      topic: string;
     }
   | {
       mode: "create";
@@ -260,6 +269,12 @@ export function TimetableView() {
   const utils = trpc.useUtils();
   const classesQ = trpc.education.class.list.useQuery({});
   const tutorsQ = trpc.education.tutor.list.useQuery();
+  const [monthCursor, setMonthCursor] = useState<Date>(
+    () => new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+  );
+  const monthKey = `${monthCursor.getFullYear()}-${String(monthCursor.getMonth() + 1).padStart(2, "0")}`;
+  const lessonsQ = trpc.education.lesson.list.useQuery({ month: monthKey });
+  const upsertTopicMut = trpc.education.lesson.upsertTopic.useMutation();
   const upsertExceptionMut = trpc.education.calendar.exception.upsert.useMutation();
   const updateExceptionMut = trpc.education.calendar.exception.update.useMutation();
   const removeExceptionMut = trpc.education.calendar.exception.remove.useMutation();
@@ -269,9 +284,6 @@ export function TimetableView() {
 
   const [today] = useState<Date>(() => startOfDay(new Date()));
   const [selectedDate, setSelectedDate] = useState<Date>(() => startOfDay(new Date()));
-  const [monthCursor, setMonthCursor] = useState<Date>(
-    () => new Date(today.getFullYear(), today.getMonth(), 1),
-  );
   const [refreshing, setRefreshing] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
@@ -456,6 +468,13 @@ export function TimetableView() {
 
   const loading = classesQ.isLoading || tutorsQ.isLoading;
   const queryError = classesQ.error ?? tutorsQ.error;
+  const lessonIndex = useMemo(() => {
+    const map = new Map<string, { lessonNo: number; topic: string | null }>();
+    for (const row of lessonsQ.data?.lessons ?? []) {
+      map.set(`${row.classId}|${row.date}`, { lessonNo: row.lessonNo, topic: row.topic });
+    }
+    return map;
+  }, [lessonsQ.data]);
 
   async function downloadTimetablePdf() {
     setPdfError(null);
@@ -490,8 +509,9 @@ export function TimetableView() {
       await Promise.all([
         utils.education.class.list.invalidate(),
         utils.education.tutor.list.invalidate(),
+        utils.education.lesson.list.invalidate(),
       ]);
-      await Promise.all([classesQ.refetch(), tutorsQ.refetch()]);
+      await Promise.all([classesQ.refetch(), tutorsQ.refetch(), lessonsQ.refetch()]);
     } finally {
       setRefreshing(false);
     }
@@ -508,6 +528,7 @@ export function TimetableView() {
       startTime: occ.startTime,
       endTime: occ.endTime,
       note: occ.note ?? "",
+      topic: lessonIndex.get(`${occ.cls.id}|${occ.dateKey}`)?.topic ?? "",
     });
   }
 
@@ -586,7 +607,13 @@ export function TimetableView() {
             note,
           });
         }
+        await upsertTopicMut.mutateAsync({
+          classId: panel.occ.cls.id,
+          date: targetKey,
+          topic: panel.topic.trim() ? panel.topic.trim() : null,
+        });
         await refreshClassList();
+        await utils.education.lesson.list.invalidate();
         setNotice({
           kind: "ok",
           text: `✅ 已更新：${weekdayName(targetWeekday)} ${startTime}–${endTime}`,
@@ -895,6 +922,12 @@ export function TimetableView() {
           <span className="font-medium text-slate-700">
             📊 本月共 {monthProjection.total} 堂・🧑‍🏫 {monthTutors.length} 位導師
           </span>
+          <span
+            data-testid="season-label"
+            className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800"
+          >
+            {seasonLabel(monthCursor.getMonth() + 1)}
+          </span>
           <div className="ml-auto flex flex-wrap items-center gap-2">
             <Link
               href="/dashboard/courses"
@@ -953,6 +986,11 @@ export function TimetableView() {
 
       {!loading && !queryError && classes.length > 0 && (
         <>
+          <WeeklyScheduleList
+            classes={classes}
+            tutors={(tutorsQ.data?.tutors ?? []).map((t) => ({ id: t.id, name: t.name, tutorNo: t.tutorNo }))}
+            onChanged={refreshTimetable}
+          />
           {/* 每月月曆：唯一工作區（每格每節堂獨立：拖拉搬日／改時間／複製貼上／新增刪除） */}
           <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
             {clipboard && (
@@ -1146,6 +1184,15 @@ export function TimetableView() {
                             {cellOccs.map((occ) => {
                               const style = tutorStyle(occ.cls.tutor);
                               const tutorName = occ.cls.tutor?.name ?? "未安排導師";
+                              const displayName = classDisplayName({
+                                courseName: occ.cls.course.name,
+                                tutorName: occ.cls.tutor?.name,
+                              });
+                              const lesson = lessonIndex.get(`${occ.cls.id}|${occ.dateKey}`);
+                              const room = resolveRoom(
+                                occ.cls.schedules.find((s) => s.id === occ.scheduleId)?.room,
+                                occ.cls.room,
+                              );
                               const isDragging = draggingKey === occ.key;
                               const kindBadge =
                                 occ.kind === "extra"
@@ -1204,10 +1251,13 @@ export function TimetableView() {
                                     </div>
                                   )}
                                   <div className="truncate font-medium text-slate-900">
-                                    📚 {occ.cls.course.name}
+                                    {displayName}
                                   </div>
                                   <div className="truncate text-slate-600">
-                                    🏫 {occ.cls.name}
+                                    {lesson ? `第${lesson.lessonNo}堂` : ""}
+                                    {lesson?.topic ? ` · ${lesson.topic}` : ""}
+                                    {room ? ` · ${room}` : ""}
+                                    {classKindLabel(occ.cls.kind) ? ` · ${classKindLabel(occ.cls.kind)}` : ""}
                                   </div>
                                   <span
                                     className={`mt-0.5 inline-flex max-w-full items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${style.chip}`}
@@ -1280,9 +1330,16 @@ export function TimetableView() {
                 className={`rounded-lg border border-l-4 border-slate-200 bg-white p-2 text-xs ${tutorStyle(panelClass.tutor).accent}`}
               >
                 <div className="font-medium text-slate-900">
-                  📚 {panelClass.course.name}
+                  {classDisplayName({
+                    courseName: panelClass.course.name,
+                    tutorName: panelClass.tutor?.name,
+                  })}
                 </div>
-                <div className="text-slate-600">🏫 {panelClass.name}</div>
+                <div className="text-slate-600">
+                  {lessonIndex.get(`${panelClass.id}|${panel.occ.dateKey}`)
+                    ? `第${lessonIndex.get(`${panelClass.id}|${panel.occ.dateKey}`)?.lessonNo}堂`
+                    : ""}
+                </div>
                 <span
                   className={`mt-1 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium ${tutorStyle(panelClass.tutor).chip}`}
                 >
@@ -1369,6 +1426,21 @@ export function TimetableView() {
               />
             </label>
           </div>
+
+          {panel.mode === "edit" && (
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-600">課題名</span>
+              <input
+                type="text"
+                data-testid="panel-topic"
+                value={panel.topic}
+                onChange={(e) => setPanel({ ...panel, topic: e.target.value })}
+                placeholder="例如：分數加減"
+                maxLength={200}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
+              />
+            </label>
+          )}
 
           <label
             className="block space-y-1"

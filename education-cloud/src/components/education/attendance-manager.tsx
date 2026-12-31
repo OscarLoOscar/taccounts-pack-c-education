@@ -16,6 +16,32 @@ import {
   thClass,
   toNullable,
 } from "@/components/education/shared";
+import { classDisplayName } from "@/lib/class-timetable";
+
+function enrollmentClassLabel(en: {
+  course: { name: string };
+  courseClass?: { name: string; tutor?: { name: string } | null } | null;
+}): string {
+  if (!en.courseClass) return en.course.name;
+  return classDisplayName({
+    courseName: en.course.name,
+    tutorName: en.courseClass.tutor?.name,
+  });
+}
+
+function slotLabel(slot: {
+  date: string;
+  startTime?: string;
+  endTime?: string;
+  className: string;
+  reason: string;
+  lessonNo: number;
+  topic: string | null;
+}): string {
+  const time = slot.startTime && slot.endTime ? ` ${slot.startTime}–${slot.endTime}` : "";
+  const topic = slot.topic ? ` · ${slot.topic}` : "";
+  return `${slot.date}${time} · ${slot.className} · ${slot.reason}${slot.lessonNo ? ` · 第${slot.lessonNo}堂` : ""}${topic}`;
+}
 
 type AttendanceStatus = "PRESENT" | "ABSENT" | "LATE" | "LEAVE" | "MAKEUP";
 
@@ -31,6 +57,8 @@ function MakeupRow({
 }: {
   makeup: {
     id: string;
+    enrollmentId: string;
+    classId: string | null;
     originalDate: Date | string | null;
     makeupDate: Date | string;
     status: string;
@@ -41,6 +69,12 @@ function MakeupRow({
   onChanged: () => Promise<void>;
 }) {
   const updateM = trpc.education.makeup.update.useMutation();
+  const rescheduleM = trpc.education.makeup.reschedule.useMutation();
+  const originalDate = makeup.originalDate ? formatDate(makeup.originalDate) : "";
+  const suggestQ = trpc.education.makeup.suggest.useQuery(
+    { enrollmentId: makeup.enrollmentId, originalDate, ignoreMakeupId: makeup.id },
+    { enabled: makeup.status === "scheduled" && Boolean(originalDate) },
+  );
   const [busy, setBusy] = useState<"completed" | "cancelled" | null>(null);
   const [rowError, setRowError] = useState<string | null>(null);
 
@@ -74,7 +108,33 @@ function MakeupRow({
       <td className="px-4 py-2 text-xs text-slate-600">
         {makeup.originalDate ? formatDate(makeup.originalDate) : "—"}
       </td>
-      <td className="px-4 py-2 text-xs font-medium">{formatDate(makeup.makeupDate)}</td>
+      <td className="px-4 py-2 text-xs font-medium">
+        {makeup.status === "scheduled" && (suggestQ.data?.slots.length ?? 0) > 0 ? (
+          <select
+            className={inputClass}
+            data-testid="makeup-reschedule"
+            value={`${formatDate(makeup.makeupDate)}|${makeup.classId ?? ""}`}
+            onChange={async (e) => {
+              const [date, classId] = e.target.value.split("|");
+              setRowError(null);
+              try {
+                await rescheduleM.mutateAsync({ id: makeup.id, makeupDate: date, classId: classId || null });
+                await onChanged();
+              } catch (err) {
+                setRowError(friendlyError(err));
+              }
+            }}
+          >
+            {suggestQ.data?.slots.map((slot) => (
+              <option key={`${slot.classId}|${slot.date}|${slot.startTime}`} value={`${slot.date}|${slot.classId}`}>
+                {slotLabel(slot)}
+              </option>
+            ))}
+          </select>
+        ) : (
+          formatDate(makeup.makeupDate)
+        )}
+      </td>
       <td className="px-4 py-2 text-xs">{MAKEUP_STATUS_LABEL[makeup.status] ?? makeup.status}</td>
       <td className="px-4 py-2 text-xs text-slate-600">{makeup.remark ?? "—"}</td>
       <td className="px-4 py-2">
@@ -145,10 +205,25 @@ export function AttendanceManager() {
   // ---- makeup form ----
   const [mEnrollmentId, setMEnrollmentId] = useState("");
   const [mOriginalDate, setMOriginalDate] = useState("");
-  const [mMakeupDate, setMMakeupDate] = useState(() => todayString());
+  const [mMakeupDateOverride, setMMakeupDateOverride] = useState<string | null>(null);
   const [mRemark, setMRemark] = useState("");
+  const [mClassIdOverride, setMClassIdOverride] = useState<string | null>(null);
   const [mError, setMError] = useState<string | null>(null);
   const [mSuccess, setMSuccess] = useState<string | null>(null);
+  const suggestQ = trpc.education.makeup.suggest.useQuery(
+    { enrollmentId: mEnrollmentId, originalDate: mOriginalDate },
+    { enabled: Boolean(mEnrollmentId && mOriginalDate) },
+  );
+  const slots = suggestQ.data?.slots ?? [];
+  const firstSlot = slots[0];
+  const mMakeupDate = mMakeupDateOverride ?? firstSlot?.date ?? todayString();
+  const mClassId = mClassIdOverride ?? firstSlot?.classId ?? "";
+  const setMMakeupDate = (value: string) => setMMakeupDateOverride(value);
+  const setMClassId = (value: string) => setMClassIdOverride(value);
+  const resetMakeupSuggestion = () => {
+    setMMakeupDateOverride(null);
+    setMClassIdOverride(null);
+  };
 
   const enrollments = enrollmentsQ.data?.enrollments ?? [];
   const records = attendanceQ.data?.records ?? [];
@@ -177,10 +252,12 @@ export function AttendanceManager() {
         remark: toNullable(aRemark),
       });
       setASuccess(
-        `✅ 已為 ${res.record.student.name} 記錄 ${aDate}：${ATTENDANCE_LABEL[aStatus] ?? aStatus}`,
+        `✅ 已為 ${res.record.student.name} 記錄 ${aDate}：${ATTENDANCE_LABEL[aStatus] ?? aStatus}${
+          aStatus === "LEAVE" ? "。系統會按原 teacher → 另一班 → 操卷班自動排補堂" : ""
+        }`,
       );
       setARemark("");
-      await Promise.all([attendanceQ.refetch(), summaryQ.refetch()]);
+      await Promise.all([attendanceQ.refetch(), summaryQ.refetch(), makeupsQ.refetch()]);
     } catch (err) {
       setAError(friendlyError(err));
     }
@@ -203,6 +280,7 @@ export function AttendanceManager() {
         enrollmentId: mEnrollmentId,
         originalDate: toNullable(mOriginalDate),
         makeupDate: mMakeupDate,
+        classId: toNullable(mClassId),
         remark: toNullable(mRemark),
       });
       setMSuccess(`✅ 已為 ${res.makeup.student.name} 排期 ${mMakeupDate} 補堂`);
@@ -248,7 +326,7 @@ export function AttendanceManager() {
               <option value="">— 全部班別 —</option>
               {classes.map((k) => (
                 <option key={k.id} value={k.id}>
-                  {k.code} · {k.name}
+                  {classDisplayName({ courseName: k.course.name, tutorName: k.tutor?.name })}
                 </option>
               ))}
             </select>
@@ -304,8 +382,12 @@ export function AttendanceManager() {
                           <span className="ml-1 font-mono text-[11px] text-slate-500">{row.studentNo}</span>
                         </td>
                         <td className="px-4 py-2 text-xs text-slate-600">
-                          {row.courseName}
-                          {row.className ? ` · ${row.className}` : ""}
+                          {row.classId
+                            ? classDisplayName({
+                                courseName: row.courseName,
+                                tutorName: classes.find((k) => k.id === row.classId)?.tutor?.name,
+                              })
+                            : row.courseName}
                         </td>
                         <td className="px-4 py-2 text-xs">{row.present}</td>
                         <td className="px-4 py-2 text-xs">{row.absent}</td>
@@ -341,8 +423,12 @@ export function AttendanceManager() {
                     {summaryByClass.map((cls) => (
                       <tr key={cls.classId ?? "__none__"} className="border-b border-slate-100">
                         <td className="px-4 py-2 text-xs font-medium text-slate-900">
-                          {cls.classCode ? `${cls.classCode} · ` : ""}
-                          {cls.className ?? "未指定班別"}
+                          {cls.classId
+                            ? classDisplayName({
+                                courseName: classes.find((k) => k.id === cls.classId)?.course.name ?? cls.className ?? "",
+                                tutorName: classes.find((k) => k.id === cls.classId)?.tutor?.name,
+                              })
+                            : "未指定班別"}
                         </td>
                         <td className="px-4 py-2 text-xs">{cls.present}</td>
                         <td className="px-4 py-2 text-xs">{cls.absent}</td>
@@ -372,8 +458,7 @@ export function AttendanceManager() {
               <option value="">— 請揀學生 —</option>
               {enrollments.map((en) => (
                 <option key={en.id} value={en.id}>
-                  {en.student.name}（{en.student.studentNo}）· {en.course.name}
-                  {en.courseClass ? ` / ${en.courseClass.name}` : ""}
+                  {en.student.name}（{en.student.studentNo}）· {enrollmentClassLabel(en)}
                 </option>
               ))}
             </select>
@@ -436,8 +521,7 @@ export function AttendanceManager() {
                         <span className="ml-1 font-mono text-[11px] text-slate-500">{r.student.studentNo}</span>
                       </td>
                       <td className="px-4 py-2 text-xs text-slate-600">
-                        {r.enrollment.course.name}
-                        {r.enrollment.courseClass ? ` · ${r.enrollment.courseClass.name}` : ""}
+                        {enrollmentClassLabel(r.enrollment)}
                       </td>
                       <td className="px-4 py-2 text-xs">{ATTENDANCE_LABEL[r.status] ?? r.status}</td>
                       <td className="px-4 py-2 text-xs text-slate-600">{r.remark ?? "—"}</td>
@@ -458,22 +542,63 @@ export function AttendanceManager() {
         <h2 className="font-semibold text-slate-900">🔁 安排補堂</h2>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="📝 學生／報讀紀錄 *" className="lg:col-span-2">
-            <select className={inputClass} value={mEnrollmentId} onChange={(e) => setMEnrollmentId(e.target.value)} required>
+            <select
+              className={inputClass}
+              value={mEnrollmentId}
+              onChange={(e) => {
+                setMEnrollmentId(e.target.value);
+                resetMakeupSuggestion();
+              }}
+              required
+            >
               <option value="">— 請揀學生 —</option>
               {enrollments.map((en) => (
                 <option key={en.id} value={en.id}>
-                  {en.student.name}（{en.student.studentNo}）· {en.course.name}
-                  {en.courseClass ? ` / ${en.courseClass.name}` : ""}
+                  {en.student.name}（{en.student.studentNo}）· {enrollmentClassLabel(en)}
                 </option>
               ))}
             </select>
           </Field>
           <Field label="📅 原本堂日期">
-            <input className={inputClass} type="date" value={mOriginalDate} onChange={(e) => setMOriginalDate(e.target.value)} />
+            <input
+              className={inputClass}
+              type="date"
+              value={mOriginalDate}
+              onChange={(e) => {
+                setMOriginalDate(e.target.value);
+                resetMakeupSuggestion();
+              }}
+            />
           </Field>
           <Field label="📅 補堂日期 *">
             <input className={inputClass} type="date" value={mMakeupDate} onChange={(e) => setMMakeupDate(e.target.value)} required />
           </Field>
+          {slots.length > 0 && (
+            <Field label="建議補堂日子" className="sm:col-span-2 lg:col-span-4">
+              <select
+                className={inputClass}
+                data-testid="makeup-suggest"
+                value={`${mMakeupDate}|${mClassId}`}
+                onChange={(e) => {
+                  const [date, classId] = e.target.value.split("|");
+                  setMMakeupDate(date);
+                  setMClassId(classId);
+                }}
+              >
+                {slots.map((slot) => (
+                  <option key={`${slot.classId}|${slot.date}|${slot.startTime}`} value={`${slot.date}|${slot.classId}`}>
+                    {slotLabel(slot)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          {suggestQ.error && (
+            <p className="sm:col-span-2 lg:col-span-4 text-xs text-red-600">{friendlyError(suggestQ.error)}</p>
+          )}
+          {mEnrollmentId && mOriginalDate && !suggestQ.isLoading && !suggestQ.error && slots.length === 0 && (
+            <p className="sm:col-span-2 lg:col-span-4 text-xs text-amber-700">未有合規補堂日子。請先開原 teacher 另一班或星期六日操卷班。</p>
+          )}
           <Field label="📝 備註" className="sm:col-span-2 lg:col-span-4">
             <input className={inputClass} value={mRemark} onChange={(e) => setMRemark(e.target.value)} placeholder="例如：補星期六上午班" />
           </Field>

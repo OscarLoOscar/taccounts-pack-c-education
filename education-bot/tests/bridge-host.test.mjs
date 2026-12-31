@@ -127,13 +127,9 @@ test('routes /help through the concise help', async () => {
   await harness.host.handleMessage(message('/help'));
   const sent = replies(harness.transport);
   assert.equal(sent.length, 1);
-  assert.match(sent[0].text, /📄 單據/);
-  assert.match(sent[0].text, /報價 ABC Co\./);
-  assert.match(sent[0].text, /配單 7 <發票號>/);
-  assert.match(
-    sent[0].text,
-    /自動出單 新增 每月 1號 09:00/,
-  );
+  assert.match(sent[0].text, /教育 WhatsApp/);
+  assert.match(sent[0].text, /學費收據/);
+  assert.match(sent[0].text, /群組 綁定/);
   assert.doesNotMatch(sent[0].text, /會計公司 設管理員 98765432/);
   assert.equal(harness.claude.calls.length, 0);
 });
@@ -143,8 +139,7 @@ test('/help detail shows the full command list', async () => {
   const sent = replies(harness.transport);
   assert.equal(sent.length, 1);
   assert.match(sent[0].text, /👤 你嘅 role:/);
-  assert.match(sent[0].text, /會計公司 設管理員 98765432/);
-  assert.match(sent[0].text, /群組 綁定 "AA Co\."/);
+  assert.match(sent[0].text, /群組 綁定/);
   assert.match(sent[0].text, /提醒/);
   assert.match(sent[0].text, /\/commands/);
 });
@@ -203,11 +198,7 @@ test('invalid document commands get the standard guidance reply', async () => {
     await harness.host.handleMessage(message(text));
     const sent = harness.transport.sent.slice(before);
     assert.equal(sent.length, 1, text);
-    assert.equal(
-      sent[0].text,
-      '未符合要求，請了解再輸入。',
-      text,
-    );
+    assert.match(sent[0].text, /education-cloud dashboard/, text);
   }
 });
 
@@ -241,16 +232,15 @@ test('/說明 routes through the Chinese help command', async () => {
   await harness.host.handleMessage(message('/說明'));
   const sent = replies(harness.transport);
   assert.equal(sent.length, 1);
-  assert.match(sent[0].text, /📄 單據/);
-  assert.match(sent[0].text, /報價 ABC Co\./);
+  assert.match(sent[0].text, /教育 WhatsApp/);
+  assert.match(sent[0].text, /學費收據/);
 });
 
 test('/說明 全部 shows the full Chinese command list', async () => {
   await harness.host.handleMessage(message('/說明 全部'));
   const sent = replies(harness.transport);
   assert.equal(sent.length, 1);
-  assert.match(sent[0].text, /會計公司 設管理員 98765432/);
-  assert.match(sent[0].text, /群組 綁定 "AA Co\."/);
+  assert.match(sent[0].text, /群組 綁定/);
 });
 
 test('/我的資料 routes to myid', async () => {

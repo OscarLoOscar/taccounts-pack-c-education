@@ -668,7 +668,7 @@ function translateVerbTokens(tokens) {
   // NOTE: out[i] replaces tokens[i]; to insert an action before an existing
   // argument we merge it into the replacement for that same token.
   const educationVerbs = [
-    '教育', '學費', '學費單', '收據核對', '催繳', '點名', '請假', '補堂',
+    '教育', '學費', '學費單', '收據核對', '催繳', '點名', '請假', '轉堂', '補堂',
     '家長對帳單', '時間表', '學生', '課程', '班別', '報讀', '導師', '家長通知',
   ];
   if (educationVerbs.includes(verb)) {
@@ -756,6 +756,11 @@ function translateVerbTokens(tokens) {
     }
     if (verb === '請假') {
       if (tokens[1] !== undefined) merge(1, 'leave');
+      return out;
+    }
+    if (verb === '轉堂') {
+      if (tokens[1] !== undefined) merge(1, 'transfer');
+      else out[1] = 'transfer';
       return out;
     }
     if (verb === '補堂') {

@@ -30,6 +30,17 @@ import {
   TradeDocumentError,
 } from "@/server/services/trade-documents";
 import { getStripe } from "@/server/stripe";
+import { dropbox, isDropboxConfigured } from "@/lib/dropbox";
+import {
+  canonicalizeRoom,
+  classDisplayName,
+  isClassKind,
+  lessonNoByDate,
+  rankMakeupCandidates,
+  resolveRoom,
+  timesOverlap,
+  type RankedMakeupSlot,
+} from "@/lib/class-timetable";
 
 export type EducationErrorCode =
   | "VALIDATION"
@@ -1166,6 +1177,18 @@ export async function deleteCourse(input: {
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
+function normalizeRoom(value: string | null | undefined): string {
+  const room = canonicalizeRoom(value);
+  if (!room) throw new EducationError("VALIDATION", "請選擇課室（Room 1 / Room 2 / Room 3）");
+  return room;
+}
+
+function normalizeKind(value: string | null | undefined): "regular" | "practice" {
+  if (value == null || value === "") return "regular";
+  if (!isClassKind(value)) throw new EducationError("VALIDATION", "班別類型只可以係 regular 或 practice");
+  return value;
+}
+
 export async function createCourseClass(input: {
   companyId: string;
   userId: string;
@@ -1176,10 +1199,11 @@ export async function createCourseClass(input: {
   tutorId?: string | null;
   tutorNo?: string | null;
   room?: string | null;
+  kind?: string | null;
   capacity?: number | null;
   startDate?: string | null;
   endDate?: string | null;
-  schedules?: Array<{ weekday: number; startTime: string; endTime: string }>;
+  schedules?: Array<{ weekday: number; startTime: string; endTime: string; room?: string | null }>;
   ip?: string | null;
 }) {
   const name = input.name.trim();
@@ -1206,6 +1230,8 @@ export async function createCourseClass(input: {
   if (startDate && endDate && endDate < startDate) {
     throw new EducationError("VALIDATION", "班別結束日期不可早於開始日期");
   }
+  const classRoom = normalizeRoom(input.room);
+  const kind = normalizeKind(input.kind);
   const schedules = input.schedules ?? [];
   for (const schedule of schedules) {
     if (!Number.isInteger(schedule.weekday) || schedule.weekday < 0 || schedule.weekday > 6) {
@@ -1217,6 +1243,7 @@ export async function createCourseClass(input: {
     if (schedule.endTime <= schedule.startTime) {
       throw new EducationError("VALIDATION", "結束時間必須遲於開始時間");
     }
+    normalizeRoom(schedule.room ?? classRoom);
   }
   const code =
     input.code?.trim().toUpperCase() ||
@@ -1232,7 +1259,8 @@ export async function createCourseClass(input: {
       code,
       name,
       tutorId,
-      room: input.room?.trim() || null,
+      room: classRoom,
+      kind,
       capacity: assertPositiveInt(input.capacity, "capacity"),
       startDate,
       endDate,
@@ -1246,11 +1274,32 @@ export async function createCourseClass(input: {
           weekday: s.weekday,
           startTime: s.startTime,
           endTime: s.endTime,
+          room: normalizeRoom(s.room ?? classRoom),
         })),
       },
     },
     include: { schedules: true, course: true, tutor: true },
   });
+  try {
+    await prisma.$transaction(async (tx) => {
+      for (const schedule of created.schedules) {
+        await assertNoScheduleOverlap(tx, {
+          companyId: input.companyId,
+          classId: created.id,
+          tutorId: created.tutorId,
+          tutorName: created.tutor?.name ?? null,
+          room: resolveRoom(schedule.room, created.room),
+          weekday: schedule.weekday,
+          startTime: schedule.startTime,
+          endTime: schedule.endTime,
+          excludeScheduleId: schedule.id,
+        });
+      }
+    });
+  } catch (err) {
+    await prisma.courseClass.delete({ where: { id: created.id } });
+    throw err;
+  }
   await prisma.auditLog.create({
     data: {
       companyId: input.companyId,
@@ -1286,6 +1335,7 @@ export async function updateCourseClass(input: {
   name?: string;
   tutorId?: string | null;
   room?: string | null;
+  kind?: string | null;
   capacity?: number | null;
   startDate?: string | null;
   endDate?: string | null;
@@ -1322,7 +1372,8 @@ export async function updateCourseClass(input: {
     }
     data.tutor = input.tutorId ? { connect: { id: input.tutorId } } : { disconnect: true };
   }
-  if (input.room !== undefined) data.room = input.room?.trim() || null;
+  if (input.room !== undefined) data.room = normalizeRoom(input.room);
+  if (input.kind !== undefined) data.kind = normalizeKind(input.kind);
   if (input.capacity !== undefined) data.capacity = assertPositiveInt(input.capacity, "capacity");
   let startDate = existing.startDate;
   let endDate = existing.endDate;
@@ -1351,6 +1402,21 @@ export async function updateCourseClass(input: {
         _count: { select: { enrollments: true } },
       },
     });
+    if (input.tutorId !== undefined || input.room !== undefined) {
+      for (const schedule of updated.schedules) {
+        await assertNoScheduleOverlap(tx, {
+          companyId: input.companyId,
+          classId: updated.id,
+          tutorId: updated.tutorId,
+          tutorName: updated.tutor?.name ?? null,
+          room: resolveRoom(schedule.room, updated.room),
+          weekday: schedule.weekday,
+          startTime: schedule.startTime,
+          endTime: schedule.endTime,
+          excludeScheduleId: schedule.id,
+        });
+      }
+    }
     await tx.auditLog.create({
       data: {
         companyId: input.companyId,
@@ -1440,7 +1506,68 @@ function assertScheduleSlot(slot: ScheduleSlotInput): void {
 
 const WEEKDAY_TEXT = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
 
-/** 檢查同班別／同導師同時段有冇重疊（HH:MM 零填充字串可直接比較） */
+async function activeStudentIds(
+  tx: Prisma.TransactionClient,
+  companyId: string,
+  classId: string,
+): Promise<string[]> {
+  const rows = await tx.enrollment.findMany({
+    where: { companyId, classId, status: "ACTIVE" },
+    select: { studentId: true },
+  });
+  return [...new Set(rows.map((r) => r.studentId))];
+}
+
+async function studentConflictOnWeekday(
+  tx: Prisma.TransactionClient,
+  args: {
+    companyId: string;
+    classId: string;
+    weekday: number;
+    startTime: string;
+    endTime: string;
+    studentIds?: string[];
+    excludeEnrollmentId?: string;
+  },
+): Promise<string | null> {
+  const studentIds = args.studentIds ?? (await activeStudentIds(tx, args.companyId, args.classId));
+  if (studentIds.length === 0) return null;
+  const others = await tx.enrollment.findMany({
+    where: {
+      companyId: args.companyId,
+      status: "ACTIVE",
+      studentId: { in: studentIds },
+      classId: { not: args.classId },
+      NOT: { classId: null },
+      ...(args.excludeEnrollmentId ? { id: { not: args.excludeEnrollmentId } } : {}),
+    },
+    select: { studentId: true, classId: true, student: { select: { name: true, studentNo: true } } },
+  });
+  const otherClassIds = [...new Set(others.map((o) => o.classId).filter((id): id is string => Boolean(id)))];
+  if (otherClassIds.length === 0) return null;
+  const from = new Date();
+  const fromDay = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate()));
+  const to = new Date(fromDay.getTime() + 180 * 86_400_000);
+  // ponytail: 每週衝突向前睇 180 日；更遠嘅改期／單日堂要再加窗
+  const occ = await projectClassOccurrences({
+    companyId: args.companyId,
+    classIds: otherClassIds,
+    from: fromDay,
+    to,
+  });
+  const hit = occ.find(
+    (o) => o.weekday === args.weekday && timesOverlap(o.startTime, o.endTime, args.startTime, args.endTime),
+  );
+  if (!hit) return null;
+  const who = others.find((o) => o.classId === hit.classId);
+  const label = classDisplayName({
+    courseName: hit.courseName,
+    tutorName: hit.tutorName,
+  });
+  return `學生 ${who?.student.name ?? ""}（${who?.student.studentNo ?? who?.studentId ?? ""}） ${WEEKDAY_TEXT[hit.weekday]} ${hit.startTime}–${hit.endTime} 已經有堂（${label}）`;
+}
+
+/** 檢查同班別／同導師／同房／同學生同時段有冇重疊（HH:MM 零填充字串可直接比較） */
 async function assertNoScheduleOverlap(
   tx: Prisma.TransactionClient,
   args: {
@@ -1448,6 +1575,7 @@ async function assertNoScheduleOverlap(
     classId: string;
     tutorId: string | null;
     tutorName: string | null;
+    room: string | null;
     weekday: number;
     startTime: string;
     endTime: string;
@@ -1461,12 +1589,12 @@ async function assertNoScheduleOverlap(
       startTime: { lt: args.endTime },
       endTime: { gt: args.startTime },
       ...(args.excludeScheduleId ? { id: { not: args.excludeScheduleId } } : {}),
-      OR: [
-        { classId: args.classId },
-        ...(args.tutorId ? [{ courseClass: { tutorId: args.tutorId } }] : []),
-      ],
     },
-    include: { courseClass: { select: { id: true, name: true } } },
+    include: {
+      courseClass: {
+        select: { id: true, name: true, room: true, tutorId: true, course: { select: { name: true } }, tutor: { select: { name: true } } },
+      },
+    },
   });
   const messages: string[] = [];
   const sameClass = hits.find((h) => h.classId === args.classId);
@@ -1475,13 +1603,26 @@ async function assertNoScheduleOverlap(
       `班別「${sameClass.courseClass.name}」${WEEKDAY_TEXT[sameClass.weekday]} ${sameClass.startTime}–${sameClass.endTime} 已經有堂`,
     );
   }
-  const tutorHits = hits.filter((h) => h.classId !== args.classId);
-  if (tutorHits.length > 0) {
-    const hit = tutorHits[0];
-    messages.push(
-      `導師 ${args.tutorName ?? ""} ${WEEKDAY_TEXT[hit.weekday]} ${hit.startTime}–${hit.endTime} 已經有堂（${hit.courseClass.name}）`,
-    );
+  if (args.tutorId) {
+    const tutorHit = hits.find((h) => h.classId !== args.classId && h.courseClass.tutorId === args.tutorId);
+    if (tutorHit) {
+      messages.push(
+        `導師 ${args.tutorName ?? ""} ${WEEKDAY_TEXT[tutorHit.weekday]} ${tutorHit.startTime}–${tutorHit.endTime} 已經有堂（${tutorHit.courseClass.name}）`,
+      );
+    }
   }
+  if (args.room) {
+    const roomHit = hits.find(
+      (h) => h.classId !== args.classId && resolveRoom(h.room, h.courseClass.room) === args.room,
+    );
+    if (roomHit) {
+      messages.push(
+        `${args.room} ${WEEKDAY_TEXT[roomHit.weekday]} ${roomHit.startTime}–${roomHit.endTime} 已經有堂（${roomHit.courseClass.name}）`,
+      );
+    }
+  }
+  const studentMsg = await studentConflictOnWeekday(tx, args);
+  if (studentMsg) messages.push(studentMsg);
   if (messages.length > 0) {
     throw new EducationError("CONFLICT", `時間撞咗：${messages.join("；")}`);
   }
@@ -1494,6 +1635,8 @@ export async function updateClassSchedule(input: {
   weekday: number;
   startTime: string;
   endTime: string;
+  room?: string | null;
+  tutorId?: string | null;
   ip?: string | null;
 }) {
   assertScheduleSlot(input);
@@ -1502,24 +1645,75 @@ export async function updateClassSchedule(input: {
       where: { id: input.scheduleId, companyId: input.companyId },
       include: {
         courseClass: {
-          select: { id: true, name: true, code: true, tutorId: true, tutor: { select: { name: true } } },
+          select: {
+            id: true,
+            name: true,
+            code: true,
+            room: true,
+            tutorId: true,
+            tutor: { select: { name: true } },
+          },
         },
       },
     });
     if (!existing) throw new EducationError("NOT_FOUND", "找不到課堂時間");
+    let tutorId = existing.courseClass.tutorId;
+    let tutorName = existing.courseClass.tutor?.name ?? null;
+    if (input.tutorId !== undefined) {
+      if (input.tutorId) {
+        const tutor = await tx.tutor.findFirst({
+          where: { id: input.tutorId, companyId: input.companyId },
+          select: { id: true, name: true },
+        });
+        if (!tutor) throw new EducationError("NOT_FOUND", "找不到導師");
+        tutorId = tutor.id;
+        tutorName = tutor.name;
+      } else {
+        tutorId = null;
+        tutorName = null;
+      }
+      await tx.courseClass.update({
+        where: { id: existing.classId },
+        data: { tutorId },
+      });
+    }
+    const room =
+      input.room !== undefined
+        ? normalizeRoom(input.room)
+        : resolveRoom(existing.room, existing.courseClass.room);
+    if (!room) throw new EducationError("VALIDATION", "請選擇課室（Room 1 / Room 2 / Room 3）");
     await assertNoScheduleOverlap(tx, {
       companyId: input.companyId,
       classId: existing.classId,
-      tutorId: existing.courseClass.tutorId,
-      tutorName: existing.courseClass.tutor?.name ?? null,
+      tutorId,
+      tutorName,
+      room,
       weekday: input.weekday,
       startTime: input.startTime,
       endTime: input.endTime,
       excludeScheduleId: existing.id,
     });
+    if (input.tutorId !== undefined) {
+      const siblings = await tx.classSchedule.findMany({
+        where: { classId: existing.classId, id: { not: existing.id } },
+      });
+      for (const sibling of siblings) {
+        await assertNoScheduleOverlap(tx, {
+          companyId: input.companyId,
+          classId: existing.classId,
+          tutorId,
+          tutorName,
+          room: resolveRoom(sibling.room, existing.courseClass.room),
+          weekday: sibling.weekday,
+          startTime: sibling.startTime,
+          endTime: sibling.endTime,
+          excludeScheduleId: sibling.id,
+        });
+      }
+    }
     const updated = await tx.classSchedule.update({
       where: { id: existing.id },
-      data: { weekday: input.weekday, startTime: input.startTime, endTime: input.endTime },
+      data: { weekday: input.weekday, startTime: input.startTime, endTime: input.endTime, room },
     });
     await tx.auditLog.create({
       data: {
@@ -1552,20 +1746,48 @@ export async function createClassSchedule(input: {
   weekday: number;
   startTime: string;
   endTime: string;
+  room?: string | null;
+  tutorId?: string | null;
   ip?: string | null;
 }) {
   assertScheduleSlot(input);
   return prisma.$transaction(async (tx) => {
     const cls = await tx.courseClass.findFirst({
       where: { id: input.classId, companyId: input.companyId },
-      select: { id: true, name: true, code: true, tutorId: true, tutor: { select: { name: true } } },
+      select: {
+        id: true,
+        name: true,
+        code: true,
+        room: true,
+        tutorId: true,
+        tutor: { select: { name: true } },
+      },
     });
     if (!cls) throw new EducationError("NOT_FOUND", "找不到班別");
+    let tutorId = cls.tutorId;
+    let tutorName = cls.tutor?.name ?? null;
+    if (input.tutorId !== undefined) {
+      if (input.tutorId) {
+        const tutor = await tx.tutor.findFirst({
+          where: { id: input.tutorId, companyId: input.companyId },
+          select: { id: true, name: true },
+        });
+        if (!tutor) throw new EducationError("NOT_FOUND", "找不到導師");
+        tutorId = tutor.id;
+        tutorName = tutor.name;
+      } else {
+        tutorId = null;
+        tutorName = null;
+      }
+      await tx.courseClass.update({ where: { id: cls.id }, data: { tutorId } });
+    }
+    const room = normalizeRoom(input.room ?? cls.room);
     await assertNoScheduleOverlap(tx, {
       companyId: input.companyId,
       classId: cls.id,
-      tutorId: cls.tutorId,
-      tutorName: cls.tutor?.name ?? null,
+      tutorId,
+      tutorName,
+      room,
       weekday: input.weekday,
       startTime: input.startTime,
       endTime: input.endTime,
@@ -1577,6 +1799,7 @@ export async function createClassSchedule(input: {
         weekday: input.weekday,
         startTime: input.startTime,
         endTime: input.endTime,
+        room,
       },
     });
     await tx.auditLog.create({
@@ -1634,6 +1857,99 @@ export async function deleteClassSchedule(input: {
   });
 }
 
+export async function listLessonTopics(companyId: string, month: string) {
+  const range = parseMonthKey(month);
+  if (!range) throw new EducationError("VALIDATION", "月份格式應為 YYYY-MM");
+  return prisma.classLessonTopic.findMany({
+    where: { companyId, date: { gte: range.from, lte: range.to } },
+    orderBy: [{ date: "asc" }, { classId: "asc" }],
+  });
+}
+
+export async function upsertLessonTopic(input: {
+  companyId: string;
+  userId: string;
+  classId: string;
+  date: string;
+  topic: string | null;
+  ip?: string | null;
+}) {
+  const date = parseDateKey(input.date, "date");
+  const cls = await prisma.courseClass.findFirst({
+    where: { id: input.classId, companyId: input.companyId },
+    select: { id: true },
+  });
+  if (!cls) throw new EducationError("NOT_FOUND", "找不到班別");
+  const topic = input.topic?.trim() || null;
+  if (!topic) {
+    await prisma.classLessonTopic.deleteMany({
+      where: { companyId: input.companyId, classId: cls.id, date },
+    });
+    return { classId: cls.id, date: input.date, topic: null };
+  }
+  const row = await prisma.classLessonTopic.upsert({
+    where: { classId_date: { classId: cls.id, date } },
+    create: { companyId: input.companyId, classId: cls.id, date, topic },
+    update: { topic },
+  });
+  await prisma.auditLog.create({
+    data: {
+      companyId: input.companyId,
+      userId: input.userId,
+      action: "EDUCATION_LESSON_TOPIC",
+      entity: "ClassLessonTopic",
+      entityId: row.id,
+      details: { classId: cls.id, date: input.date, topic },
+      ip: input.ip ?? null,
+    },
+  });
+  return row;
+}
+
+export async function listMonthLessons(companyId: string, month: string) {
+  const range = parseMonthKey(month);
+  if (!range) throw new EducationError("VALIDATION", "月份格式應為 YYYY-MM");
+  const classes = await prisma.courseClass.findMany({
+    where: { companyId },
+    select: { id: true, startDate: true, createdAt: true },
+  });
+  const topics = await listLessonTopics(companyId, month);
+  const topicKey = new Map(topics.map((t) => [`${t.classId}|${dateKeyOfUtc(t.date)}`, t.topic]));
+  const lessons: Array<{
+    classId: string;
+    date: string;
+    lessonNo: number;
+    topic: string | null;
+  }> = [];
+  for (const cls of classes) {
+    const createdDay = new Date(Date.UTC(
+      cls.createdAt.getUTCFullYear(),
+      cls.createdAt.getUTCMonth(),
+      cls.createdAt.getUTCDate(),
+    ));
+    const from = cls.startDate ?? (createdDay < range.from ? createdDay : range.from);
+    const occ = await projectClassOccurrences({
+      companyId,
+      classIds: [cls.id],
+      from,
+      to: range.to,
+    });
+    const nos = lessonNoByDate(occ.map((o) => o.date));
+    const fromKey = dateKeyOfUtc(range.from);
+    const toKey = dateKeyOfUtc(range.to);
+    for (const o of occ) {
+      if (o.date < fromKey || o.date > toKey) continue;
+      lessons.push({
+        classId: cls.id,
+        date: o.date,
+        lessonNo: nos.get(o.date) ?? 0,
+        topic: topicKey.get(`${cls.id}|${o.date}`) ?? null,
+      });
+    }
+  }
+  return lessons;
+}
+
 // ============================================================
 // 月曆單日堂：循環堂例外（ScheduleException）＋ 單日落堂（ExtraSession）
 //  - 每個日期嘅堂獨立：拖日／改時間／刪除只影響嗰一日
@@ -1648,6 +1964,7 @@ const calendarClassSelect = {
   status: true,
   startDate: true,
   endDate: true,
+  room: true,
   tutorId: true,
   tutor: { select: { name: true } },
 } satisfies Prisma.CourseClassSelect;
@@ -1692,6 +2009,7 @@ type DayOccupant = {
   className: string;
   tutorId: string | null;
   tutorName: string | null;
+  room: string | null;
   startTime: string;
   endTime: string;
 };
@@ -1743,6 +2061,7 @@ async function collectDayOccupants(
         className: cls.name,
         tutorId: cls.tutorId,
         tutorName: cls.tutor?.name ?? null,
+        room: resolveRoom(s.room, cls.room),
         startTime: ex.newStartTime ?? s.startTime,
         endTime: ex.newEndTime ?? s.endTime,
       });
@@ -1753,6 +2072,7 @@ async function collectDayOccupants(
         className: cls.name,
         tutorId: cls.tutorId,
         tutorName: cls.tutor?.name ?? null,
+        room: resolveRoom(s.room, cls.room),
         startTime: s.startTime,
         endTime: s.endTime,
       });
@@ -1772,6 +2092,7 @@ async function collectDayOccupants(
       className: cls.name,
       tutorId: cls.tutorId,
       tutorName: cls.tutor?.name ?? null,
+      room: resolveRoom(s.room, cls.room),
       startTime: ex.newStartTime ?? s.startTime,
       endTime: ex.newEndTime ?? s.endTime,
     });
@@ -1787,6 +2108,7 @@ async function collectDayOccupants(
       className: cls.name,
       tutorId: cls.tutorId,
       tutorName: cls.tutor?.name ?? null,
+      room: cls.room,
       startTime: extra.startTime,
       endTime: extra.endTime,
     });
@@ -1794,7 +2116,7 @@ async function collectDayOccupants(
   return occupants;
 }
 
-/** 檢查某日某一節有冇同班別／同導師撞時間 */
+/** 檢查某日某一節有冇同班別／同導師／同房／同學生撞時間 */
 async function assertDaySlotFree(
   tx: Prisma.TransactionClient,
   args: {
@@ -1802,6 +2124,7 @@ async function assertDaySlotFree(
     classId: string;
     tutorId: string | null;
     tutorName: string | null;
+    room?: string | null;
     date: Date;
     startTime: string;
     endTime: string;
@@ -1827,6 +2150,46 @@ async function assertDaySlotFree(
       messages.push(
         `導師 ${args.tutorName ?? ""} ${dateKey} ${tutorHit.startTime}–${tutorHit.endTime} 已經有堂（${tutorHit.className}）`,
       );
+    }
+  }
+  const room = args.room ?? hits.find((o) => o.classId === args.classId)?.room ?? null;
+  let classRoom = room;
+  if (!classRoom) {
+    const cls = await tx.courseClass.findFirst({
+      where: { id: args.classId, companyId: args.companyId },
+      select: { room: true, schedules: { select: { room: true }, take: 1 } },
+    });
+    classRoom = resolveRoom(cls?.schedules[0]?.room, cls?.room);
+  }
+  if (classRoom) {
+    const roomHit = hits.find((o) => o.classId !== args.classId && o.room === classRoom);
+    if (roomHit) {
+      messages.push(
+        `${classRoom} ${dateKey} ${roomHit.startTime}–${roomHit.endTime} 已經有堂（${roomHit.className}）`,
+      );
+    }
+  }
+  const studentIds = await activeStudentIds(tx, args.companyId, args.classId);
+  if (studentIds.length > 0) {
+    const otherClassIds = [...new Set(hits.filter((o) => o.classId !== args.classId).map((o) => o.classId))];
+    if (otherClassIds.length > 0) {
+      const clash = await tx.enrollment.findFirst({
+        where: {
+          companyId: args.companyId,
+          status: "ACTIVE",
+          studentId: { in: studentIds },
+          classId: { in: otherClassIds },
+        },
+        select: {
+          student: { select: { name: true, studentNo: true } },
+          courseClass: { select: { name: true } },
+        },
+      });
+      if (clash) {
+        messages.push(
+          `學生 ${clash.student.name}（${clash.student.studentNo}） ${dateKey} 已經有堂（${clash.courseClass?.name ?? ""}）`,
+        );
+      }
     }
   }
   if (messages.length > 0) {
@@ -2393,6 +2756,19 @@ export async function assignTutorToClass(input: {
       data: { tutorId: input.tutorId },
       include: { tutor: true, course: true, schedules: true },
     });
+    for (const schedule of updated.schedules) {
+      await assertNoScheduleOverlap(tx, {
+        companyId: input.companyId,
+        classId: updated.id,
+        tutorId: updated.tutorId,
+        tutorName: updated.tutor?.name ?? null,
+        room: resolveRoom(schedule.room, updated.room),
+        weekday: schedule.weekday,
+        startTime: schedule.startTime,
+        endTime: schedule.endTime,
+        excludeScheduleId: schedule.id,
+      });
+    }
     await tx.auditLog.create({
       data: {
         companyId: input.companyId,
@@ -2566,6 +2942,32 @@ export async function reorderClasses(input: {
   });
 }
 
+async function assertStudentFitsClass(
+  tx: Prisma.TransactionClient,
+  args: {
+    companyId: string;
+    studentId: string;
+    classId: string;
+    excludeEnrollmentId?: string;
+  },
+): Promise<void> {
+  const schedules = await tx.classSchedule.findMany({
+    where: { companyId: args.companyId, classId: args.classId },
+  });
+  for (const schedule of schedules) {
+    const msg = await studentConflictOnWeekday(tx, {
+      companyId: args.companyId,
+      classId: args.classId,
+      weekday: schedule.weekday,
+      startTime: schedule.startTime,
+      endTime: schedule.endTime,
+      studentIds: [args.studentId],
+      excludeEnrollmentId: args.excludeEnrollmentId,
+    });
+    if (msg) throw new EducationError("CONFLICT", `時間撞咗：${msg}`);
+  }
+}
+
 // ============================================================
 // enrollment
 // ============================================================
@@ -2698,6 +3100,15 @@ export async function enrollStudent(input: EnrollStudentInput) {
     });
   }
 
+  if (courseClass) {
+    await prisma.$transaction(async (tx) => {
+      await assertStudentFitsClass(tx, {
+        companyId: input.companyId,
+        studentId: student.id,
+        classId: courseClass.id,
+      });
+    });
+  }
   const enrollmentNo = await nextEnrollmentNo(input.companyId, startDate);
   const enrollment = await prisma.enrollment.create({
     data: {
@@ -2753,7 +3164,7 @@ export async function listEnrollments(
       ...(options.status ? { status: options.status as never } : {}),
       ...(options.studentId ? { studentId: options.studentId } : {}),
     },
-    include: { student: true, course: true, courseClass: true, guardian: true, party: true },
+    include: { student: true, course: true, courseClass: { include: { tutor: true } }, guardian: true, party: true },
     orderBy: { enrollmentNo: "desc" },
   });
 }
@@ -2879,6 +3290,16 @@ export async function updateEnrollment(input: {
   }
 
   return prisma.$transaction(async (tx) => {
+    const nextClassId = input.classId !== undefined ? input.classId : existing.classId;
+    const nextStatus = (input.status ?? existing.status) as string;
+    if (nextClassId && nextStatus === "ACTIVE") {
+      await assertStudentFitsClass(tx, {
+        companyId: input.companyId,
+        studentId: existing.studentId,
+        classId: nextClassId,
+        excludeEnrollmentId: existing.id,
+      });
+    }
     const updated = await tx.enrollment.update({
       where: { id: existing.id },
       data,
@@ -3188,6 +3609,41 @@ export async function generateTuitionInvoice(input: GenerateTuitionInvoiceInput)
   }
 }
 
+export async function generateTuitionInvoicesForPeriod(input: {
+  companyId: string;
+  userId: string;
+  period: string;
+  ip?: string | null;
+}) {
+  const enrollments = await prisma.enrollment.findMany({
+    where: { companyId: input.companyId, status: "ACTIVE" },
+    include: { student: true },
+    orderBy: { enrollmentNo: "asc" },
+  });
+  const created: ReturnType<typeof formatTuitionInvoice>[] = [];
+  const existing: ReturnType<typeof formatTuitionInvoice>[] = [];
+  const errors: Array<{ enrollmentNo: string; studentName: string; error: string }> = [];
+  for (const enrollment of enrollments) {
+    try {
+      const result = await generateTuitionInvoice({
+        companyId: input.companyId,
+        userId: input.userId,
+        enrollmentId: enrollment.id,
+        period: input.period,
+        ip: input.ip,
+      });
+      (result.created ? created : existing).push(result.tuitionInvoice);
+    } catch (e) {
+      errors.push({
+        enrollmentNo: enrollment.enrollmentNo,
+        studentName: enrollment.student.name,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
+  return { created, existing, errors };
+}
+
 export async function listTuitionInvoices(
   companyId: string,
   options: { period?: string; status?: string; studentId?: string } = {},
@@ -3222,6 +3678,7 @@ export type CreateTuitionReceiptInput = {
   sourceFilename?: string | null;
   sourceSha256?: string | null;
   sourceMimeType?: string | null;
+  sourceDropboxPath?: string | null;
   sourceContent?: Uint8Array | Buffer | null;
   extractedJson?: unknown;
   ip?: string | null;
@@ -3306,7 +3763,7 @@ type ReceiptRow = Prisma.TuitionReceiptGetPayload<{
 }>;
 
 function formatReceipt(row: ReceiptRow) {
-  const hasSourceFile = row.sourceContent != null;
+  const hasSourceFile = row.sourceContent != null || Boolean(row.sourceDropboxPath);
   return {
     id: row.id,
     status: row.status,
@@ -3357,6 +3814,24 @@ export async function createTuitionReceipt(input: CreateTuitionReceiptInput) {
   const paymentDate = input.paymentDate
     ? parseDate(input.paymentDate, "paymentDate")
     : new Date(new Date().toISOString().slice(0, 10) + "T00:00:00.000Z");
+  let sourceDropboxPath = input.sourceDropboxPath ?? null;
+  let sourceContent = input.sourceContent ?? null;
+  if (sourceContent && isDropboxConfigured()) {
+    const company = await prisma.company.findUnique({
+      where: { id: input.companyId },
+      select: { code: true },
+    });
+    const ext = (input.sourceFilename ?? "receipt.jpg").split(".").pop() || "jpg";
+    const sha = input.sourceSha256 ?? createHash("sha256").update(Buffer.from(sourceContent)).digest("hex");
+    const dbxPath = `/companies/${company?.code ?? "company"}/education/receipts/${sha}.${ext}`;
+    try {
+      await dropbox.uploadFile(dbxPath, Buffer.from(sourceContent));
+      sourceDropboxPath = dbxPath;
+      sourceContent = null;
+    } catch (e) {
+      console.error("[education] receipt Dropbox upload failed, keeping bytes:", e);
+    }
+  }
   const open = await openTuitionInvoices(input.companyId);
   let matched: OpenTuitionRow | null = null;
   let method = "none";
@@ -3413,7 +3888,8 @@ export async function createTuitionReceipt(input: CreateTuitionReceiptInput) {
       sourceFilename: input.sourceFilename ?? null,
       sourceSha256: input.sourceSha256 ?? null,
       sourceMimeType: input.sourceMimeType ?? null,
-      sourceContent: input.sourceContent ? new Uint8Array(input.sourceContent) : null,
+      sourceDropboxPath,
+      sourceContent: sourceContent ? new Uint8Array(sourceContent) : null,
       extractedJson: (input.extractedJson ?? null) as Prisma.InputJsonValue,
       matchMethod: method,
       matchConfidence: confidence,
@@ -3444,6 +3920,194 @@ export async function createTuitionReceipt(input: CreateTuitionReceiptInput) {
   return { duplicate: false, receipt: formatReceipt(created) };
 }
 
+function phoneDigits(value: string | null | undefined): string {
+  return (value ?? "").replace(/\D/g, "");
+}
+
+function phonesMatch(a: string | null | undefined, b: string | null | undefined): boolean {
+  const left = phoneDigits(a);
+  const right = phoneDigits(b);
+  if (left.length < 8 || right.length < 8) return false;
+  return left === right || left.endsWith(right) || right.endsWith(left);
+}
+
+export async function findParentEducationContext(companyId: string, phone: string) {
+  const guardians = await prisma.guardian.findMany({
+    where: { companyId },
+    include: {
+      students: { include: { student: true } },
+    },
+  });
+  const guardian = guardians.find(
+    (row) => phonesMatch(row.whatsappPhone, phone) || phonesMatch(row.phone, phone),
+  );
+  if (!guardian) throw new EducationError("NOT_FOUND", "呢個 WhatsApp 未綁定家長");
+  const studentIds = guardian.students.map((link) => link.studentId);
+  const enrollments = await prisma.enrollment.findMany({
+    where: { companyId, studentId: { in: studentIds }, status: "ACTIVE" },
+    include: { student: true, course: true, courseClass: { include: { tutor: true } } },
+    orderBy: { enrollmentNo: "asc" },
+  });
+  return {
+    guardian: { id: guardian.id, name: guardian.name, whatsappPhone: guardian.whatsappPhone },
+    enrollments: enrollments.map((row) => ({
+      id: row.id,
+      enrollmentNo: row.enrollmentNo,
+      studentId: row.studentId,
+      studentName: row.student.name,
+      studentNo: row.student.studentNo,
+      courseName: row.course.name,
+      classId: row.classId,
+      classCode: row.courseClass?.code ?? null,
+      className: classDisplayName({
+        courseName: row.course.name,
+        tutorName: row.courseClass?.tutor?.name,
+      }),
+    })),
+  };
+}
+
+export async function requestParentLeave(input: {
+  companyId: string;
+  userId: string;
+  phone: string;
+  sessionDate: string;
+  enrollmentNo?: string | null;
+  remark?: string | null;
+  ip?: string | null;
+}) {
+  let enrollment: { id: string; enrollmentNo: string; studentName?: string; className?: string } | null = null;
+  if (input.phone) {
+    try {
+      const ctx = await findParentEducationContext(input.companyId, input.phone);
+      enrollment = input.enrollmentNo
+        ? ctx.enrollments.find((row) => row.enrollmentNo === input.enrollmentNo) ?? null
+        : ctx.enrollments.length === 1
+          ? ctx.enrollments[0]
+          : null;
+      if (!enrollment) {
+        throw new EducationError(
+          "VALIDATION",
+          ctx.enrollments.length === 0
+            ? "呢個家長未有進行中報讀"
+            : `請指定報讀編號：${ctx.enrollments.map((row) => row.enrollmentNo).join("、")}`,
+        );
+      }
+    } catch (e) {
+      if (!(e instanceof EducationError) || e.code !== "NOT_FOUND" || !input.enrollmentNo) throw e;
+    }
+  }
+  if (!enrollment && input.enrollmentNo) {
+    const row = await prisma.enrollment.findUnique({
+      where: { companyId_enrollmentNo: { companyId: input.companyId, enrollmentNo: input.enrollmentNo } },
+      include: { student: true, course: true, courseClass: { include: { tutor: true } } },
+    });
+    if (!row) throw new EducationError("NOT_FOUND", "找不到報讀紀錄");
+    enrollment = {
+      id: row.id,
+      enrollmentNo: row.enrollmentNo,
+      studentName: row.student.name,
+      className: classDisplayName({
+        courseName: row.course.name,
+        tutorName: row.courseClass?.tutor?.name,
+      }),
+    };
+  }
+  if (!enrollment) throw new EducationError("VALIDATION", "請假要家長電話或報讀編號");
+  const record = await recordAttendance({
+    companyId: input.companyId,
+    userId: input.userId,
+    recordedBy: input.phone ? `whatsapp:${phoneDigits(input.phone)}` : input.userId,
+    enrollmentId: enrollment.id,
+    sessionDate: input.sessionDate,
+    status: "LEAVE",
+    remark: input.remark ?? "WhatsApp 轉堂／請假",
+    ip: input.ip,
+  });
+  const makeup = await prisma.makeupLesson.findFirst({
+    where: {
+      companyId: input.companyId,
+      enrollmentId: enrollment.id,
+      originalDate: parseDate(input.sessionDate, "sessionDate"),
+      status: "scheduled",
+    },
+    orderBy: { createdAt: "desc" },
+  });
+  return {
+    enrollment,
+    record: {
+      id: record.id,
+      sessionDate: input.sessionDate,
+      status: record.status,
+    },
+    makeup: makeup
+      ? {
+          id: makeup.id,
+          makeupDate: makeup.makeupDate.toISOString().slice(0, 10),
+          classId: makeup.classId,
+          remark: makeup.remark,
+        }
+      : null,
+    needsStaff: !makeup,
+  };
+}
+
+export async function maybeAutoConfirmTuitionReceipt(input: {
+  companyId: string;
+  userId: string;
+  receiptId: string;
+  ip?: string | null;
+}) {
+  const receipt = await prisma.tuitionReceipt.findFirst({
+    where: { id: input.receiptId, companyId: input.companyId },
+    include: RECEIPT_INCLUDE,
+  });
+  if (!receipt) throw new EducationError("NOT_FOUND", "找不到收據");
+  if (receipt.status === "CONFIRMED") {
+    return { autoConfirmed: true, receipt: formatReceipt(receipt) };
+  }
+  const reasons: string[] = [];
+  if (receipt.status !== "PENDING") reasons.push("status");
+  if (!receipt.tuitionInvoiceId) reasons.push("invoice");
+  if (receipt.amount.lte(0)) reasons.push("amount");
+  const named =
+    receipt.matchMethod === "invoice_number" ||
+    receipt.matchMethod === "name_amount" ||
+    receipt.matchConfidence >= 0.8;
+  if (!named) reasons.push("match");
+  if (receipt.tuitionInvoice) {
+    const confirmedAgg = await prisma.tuitionReceipt.aggregate({
+      where: {
+        companyId: input.companyId,
+        tuitionInvoiceId: receipt.tuitionInvoice.id,
+        status: "CONFIRMED",
+        id: { not: receipt.id },
+      },
+      _sum: { amount: true },
+    });
+    const remaining = receipt.tuitionInvoice.total.minus(confirmedAgg._sum.amount ?? DECIMAL_ZERO);
+    if (receipt.amount.gt(remaining)) reasons.push("amount");
+  }
+  if (reasons.length > 0) {
+    return { autoConfirmed: false, reasons, receipt: formatReceipt(receipt) };
+  }
+  try {
+    const confirmed = await confirmTuitionReceipt({
+      companyId: input.companyId,
+      userId: input.userId,
+      receiptId: receipt.id,
+      ip: input.ip,
+    });
+    return { autoConfirmed: true, receipt: confirmed.receipt };
+  } catch (e) {
+    return {
+      autoConfirmed: false,
+      reasons: [e instanceof Error ? e.message : "confirm"],
+      receipt: formatReceipt(receipt),
+    };
+  }
+}
+
 export async function listTuitionReceipts(
   companyId: string,
   options: { status?: string } = {},
@@ -3465,10 +4129,21 @@ export async function getTuitionReceiptFile(input: { companyId: string; receiptI
       companyId: true,
       sourceFilename: true,
       sourceMimeType: true,
+      sourceDropboxPath: true,
       sourceContent: true,
     },
   });
   if (!row) throw new EducationError("NOT_FOUND", "找不到收據");
+  if (row.sourceDropboxPath && isDropboxConfigured()) {
+    const res = await dropbox.content("files/download", { path: row.sourceDropboxPath });
+    if (!res.ok) throw new EducationError("NOT_FOUND", "Dropbox 讀唔到收據原檔");
+    return {
+      id: row.id,
+      filename: row.sourceFilename ?? `${row.id}.bin`,
+      mimeType: row.sourceMimeType ?? "application/octet-stream",
+      content: Buffer.from(await res.arrayBuffer()),
+    };
+  }
   if (!row.sourceContent) throw new EducationError("NOT_FOUND", "呢張收據冇上載原檔");
   return {
     id: row.id,
@@ -4072,7 +4747,7 @@ export async function recordAttendance(input: {
   if (status === "LEAVE") {
     const maxLeaves = enrollment.course.maxLeavePerTerm;
     if (maxLeaves !== null && maxLeaves !== undefined) {
-      const range = attendancePeriodRange(enrollment, new Date());
+      const range = attendancePeriodRange(enrollment, sessionDate);
       const dateFilter: Prisma.DateTimeFilter = {};
       if (range.from) dateFilter.gte = range.from;
       if (range.to) dateFilter.lt = range.to;
@@ -4125,7 +4800,87 @@ export async function recordAttendance(input: {
       ip: input.ip ?? null,
     },
   });
+  if (status === "LEAVE") {
+    try {
+      await autoScheduleMakeupAfterLeave({
+        companyId: input.companyId,
+        userId: input.userId ?? "system",
+        enrollmentId: enrollment.id,
+        originalDate: input.sessionDate,
+        ip: input.ip,
+      });
+    } catch {
+      // 請假已記低；補堂排唔到就留俾職員手動揀
+    }
+  }
   return row;
+}
+
+async function resolveClassRef(companyId: string, ref: string) {
+  const text = ref.trim();
+  if (!text) throw new EducationError("VALIDATION", "缺少班別");
+  const klass = await prisma.courseClass.findFirst({
+    where: {
+      companyId,
+      OR: [{ id: text }, { code: text.toUpperCase() }, { name: text }],
+    },
+  });
+  if (!klass) throw new EducationError("NOT_FOUND", `找不到班別：${ref}`);
+  return klass;
+}
+
+export async function rollCallAttendance(input: {
+  companyId: string;
+  userId: string;
+  classRef: string;
+  sessionDate: string;
+  entries: Array<{ studentRef: string; status: string; remark?: string | null }>;
+  recordedBy?: string | null;
+  ip?: string | null;
+}) {
+  if (!input.entries.length) throw new EducationError("VALIDATION", "點名要最少一個學生");
+  const klass = await resolveClassRef(input.companyId, input.classRef);
+  const records = [];
+  for (const entry of input.entries) {
+    const student = await resolveStudent(input.companyId, entry.studentRef);
+    const enrollment = await prisma.enrollment.findFirst({
+      where: {
+        companyId: input.companyId,
+        studentId: student.id,
+        classId: klass.id,
+        status: "ACTIVE",
+      },
+      orderBy: { createdAt: "desc" },
+    });
+    if (!enrollment) {
+      throw new EducationError(
+        "NOT_FOUND",
+        `學生 ${student.name}（${student.studentNo}）未報讀 ${klass.code}`,
+      );
+    }
+    records.push(
+      await recordAttendance({
+        companyId: input.companyId,
+        userId: input.userId,
+        recordedBy: input.recordedBy ?? input.userId,
+        enrollmentId: enrollment.id,
+        sessionDate: input.sessionDate,
+        status: entry.status,
+        remark: entry.remark ?? null,
+        ip: input.ip,
+      }),
+    );
+  }
+  return {
+    klass: { id: klass.id, code: klass.code, name: klass.name },
+    sessionDate: input.sessionDate,
+    records: records.map((row) => ({
+      id: row.id,
+      enrollmentNo: row.enrollment.enrollmentNo,
+      studentName: row.student.name,
+      status: row.status,
+    })),
+  };
 }
 
 export async function listAttendance(
@@ -4139,7 +4894,7 @@ export async function listAttendance(
       ...(options.studentId ? { studentId: options.studentId } : {}),
       ...(options.sessionDate ? { sessionDate: parseDate(options.sessionDate, "sessionDate") } : {}),
     },
-    include: { student: true, enrollment: { include: { course: true, courseClass: true } } },
+    include: { student: true, enrollment: { include: { course: true, courseClass: { include: { tutor: true } } } } },
     orderBy: { sessionDate: "desc" },
   });
 }
@@ -4166,6 +4921,28 @@ export async function scheduleMakeup(input: {
   if (!enrollment) throw new EducationError("NOT_FOUND", "找不到報讀紀錄");
   const makeupDate = parseDate(input.makeupDate, "makeupDate");
   const originalDate = input.originalDate ? parseDate(input.originalDate, "originalDate") : null;
+  let classId = input.classId ?? enrollment.classId;
+  if (input.originalDate) {
+    const slots = await suggestMakeupSlots({
+      companyId: input.companyId,
+      enrollmentId: enrollment.id,
+      originalDate: input.originalDate,
+    });
+    const hit = slots.find(
+      (s) => s.date === input.makeupDate && (!input.classId || s.classId === input.classId),
+    );
+    if (!hit) {
+      throw new EducationError("VALIDATION", "呢日唔喺補堂建議入面，請揀建議日子");
+    }
+    classId = hit.classId;
+  }
+  if (!classId) throw new EducationError("VALIDATION", "補堂要指定班別");
+  await assertMakeupSlotFree({
+    companyId: input.companyId,
+    studentId: enrollment.studentId,
+    classId,
+    date: input.makeupDate,
+  });
   const row = await prisma.makeupLesson.create({
     data: {
       companyId: input.companyId,
@@ -4173,7 +4950,7 @@ export async function scheduleMakeup(input: {
       studentId: enrollment.studentId,
       originalDate,
       makeupDate,
-      classId: input.classId ?? enrollment.classId,
+      classId,
       remark: input.remark ?? null,
     },
     include: { student: true, enrollment: true },
@@ -4242,6 +5019,316 @@ export async function listMakeups(companyId: string, options: { enrollmentId?: s
     include: { student: true, enrollment: true },
     orderBy: { makeupDate: "desc" },
   });
+}
+
+async function classLessonMeta(
+  companyId: string,
+  cls: { id: string; startDate: Date | null; createdAt: Date },
+  dateKey: string,
+): Promise<{ lessonNo: number; topic: string | null } | null> {
+  const createdDay = new Date(Date.UTC(
+    cls.createdAt.getUTCFullYear(),
+    cls.createdAt.getUTCMonth(),
+    cls.createdAt.getUTCDate(),
+  ));
+  const to = parseDateKey(dateKey, "date");
+  const from = cls.startDate ?? (createdDay <= to ? createdDay : new Date(to.getTime() - 400 * 86_400_000));
+  const occ = await projectClassOccurrences({
+    companyId,
+    classIds: [cls.id],
+    from,
+    to,
+  });
+  const nos = lessonNoByDate(occ.map((o) => o.date));
+  const lessonNo = nos.get(dateKey);
+  if (!lessonNo) return null;
+  const topic = await prisma.classLessonTopic.findUnique({
+    where: { classId_date: { classId: cls.id, date: to } },
+    select: { topic: true },
+  });
+  return { lessonNo, topic: topic?.topic ?? null };
+}
+
+// ponytail: 每個候選日重投影全日堂；班多數十個先夠用，多過就預先 group by date
+async function makeupSlotBlocked(args: {
+  companyId: string;
+  studentId: string;
+  classId: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  ignoreMakeupId?: string | null;
+}): Promise<boolean> {
+  const day = parseDateKey(args.date, "date");
+  const classes = await prisma.courseClass.findMany({
+    where: { companyId: args.companyId },
+    select: { id: true },
+  });
+  const occ = await projectClassOccurrences({
+    companyId: args.companyId,
+    classIds: classes.map((c) => c.id),
+    from: day,
+    to: day,
+  });
+  const target = occ.find(
+    (o) => o.classId === args.classId && o.startTime === args.startTime && o.endTime === args.endTime,
+  );
+  if (!target) return true;
+  const room = canonicalizeRoom(target.room);
+  if (!room) return true;
+  for (const o of occ) {
+    if (o.classId === args.classId) continue;
+    if (!timesOverlap(o.startTime, o.endTime, args.startTime, args.endTime)) continue;
+    if (canonicalizeRoom(o.room) === room) return true;
+    if (target.tutorId && o.tutorId === target.tutorId) return true;
+  }
+  const enrollments = await prisma.enrollment.findMany({
+    where: { companyId: args.companyId, studentId: args.studentId, status: "ACTIVE", classId: { not: null } },
+    select: { classId: true },
+  });
+  const studentClassIds = new Set(
+    enrollments.map((e) => e.classId).filter((id): id is string => Boolean(id) && id !== args.classId),
+  );
+  if (occ.some((o) => studentClassIds.has(o.classId) && timesOverlap(o.startTime, o.endTime, args.startTime, args.endTime))) {
+    return true;
+  }
+  const makeups = await prisma.makeupLesson.findMany({
+    where: {
+      companyId: args.companyId,
+      studentId: args.studentId,
+      status: "scheduled",
+      makeupDate: day,
+      ...(args.ignoreMakeupId ? { id: { not: args.ignoreMakeupId } } : {}),
+    },
+    select: { classId: true },
+  });
+  for (const makeup of makeups) {
+    if (!makeup.classId) return true;
+    const other = occ.find((o) => o.classId === makeup.classId);
+    if (!other || timesOverlap(other.startTime, other.endTime, args.startTime, args.endTime)) return true;
+  }
+  return false;
+}
+
+async function assertMakeupSlotFree(args: {
+  companyId: string;
+  studentId: string;
+  classId: string;
+  date: string;
+  ignoreMakeupId?: string | null;
+}) {
+  const day = parseDateKey(args.date, "date");
+  const occ = await projectClassOccurrences({
+    companyId: args.companyId,
+    classIds: [args.classId],
+    from: day,
+    to: day,
+  });
+  const target = occ[0];
+  if (!target) throw new EducationError("VALIDATION", "補堂日子唔係呢班上課日");
+  const blocked = await makeupSlotBlocked({
+    companyId: args.companyId,
+    studentId: args.studentId,
+    classId: args.classId,
+    date: args.date,
+    startTime: target.startTime,
+    endTime: target.endTime,
+    ignoreMakeupId: args.ignoreMakeupId,
+  });
+  if (blocked) {
+    throw new EducationError("CONFLICT", "補堂撞咗房、導師或學生時間，請揀另一個建議日子");
+  }
+}
+
+export async function suggestMakeupSlots(input: {
+  companyId: string;
+  enrollmentId: string;
+  originalDate: string;
+  ignoreMakeupId?: string | null;
+}): Promise<Array<RankedMakeupSlot & { className: string; courseName: string; tutorName: string | null }>> {
+  const enrollment = await prisma.enrollment.findFirst({
+    where: { id: input.enrollmentId, companyId: input.companyId },
+    include: {
+      courseClass: { include: { course: true, tutor: true } },
+      course: true,
+    },
+  });
+  if (!enrollment) throw new EducationError("NOT_FOUND", "找不到報讀紀錄");
+  if (!enrollment.courseClass) throw new EducationError("VALIDATION", "呢筆報讀未有班別，未能建議補堂");
+  const original = await classLessonMeta(input.companyId, enrollment.courseClass, input.originalDate);
+  if (!original) throw new EducationError("VALIDATION", "原堂日期唔係呢班上課日");
+
+  const from = parseDateKey(input.originalDate, "originalDate");
+  const to = new Date(from.getTime() + 90 * 86_400_000);
+  const classes = await prisma.courseClass.findMany({
+    where: { companyId: input.companyId, status: "active" },
+    include: { course: true, tutor: true },
+  });
+  const candidates: Array<RankedMakeupSlot & { className: string; courseName: string; tutorName: string | null }> = [];
+  const raw = [];
+  for (const cls of classes) {
+    const createdDay = new Date(Date.UTC(
+      cls.createdAt.getUTCFullYear(),
+      cls.createdAt.getUTCMonth(),
+      cls.createdAt.getUTCDate(),
+    ));
+    const lessonFrom = cls.startDate ?? createdDay;
+    const occ = await projectClassOccurrences({
+      companyId: input.companyId,
+      classIds: [cls.id],
+      from: lessonFrom < from ? lessonFrom : from,
+      to,
+    });
+    const history = await projectClassOccurrences({
+      companyId: input.companyId,
+      classIds: [cls.id],
+      from: lessonFrom,
+      to,
+    });
+    const nos = lessonNoByDate(history.map((o) => o.date));
+    const topics = await prisma.classLessonTopic.findMany({
+      where: { classId: cls.id, date: { gte: from, lte: to } },
+    });
+    const topicKey = new Map(topics.map((t) => [dateKeyOfUtc(t.date), t.topic]));
+    for (const o of occ) {
+      if (o.date <= input.originalDate) continue;
+      const busy = await makeupSlotBlocked({
+        companyId: input.companyId,
+        studentId: enrollment.studentId,
+        classId: cls.id,
+        date: o.date,
+        startTime: o.startTime,
+        endTime: o.endTime,
+        ignoreMakeupId: input.ignoreMakeupId,
+      });
+      if (busy) continue;
+      raw.push({
+        date: o.date,
+        weekday: o.weekday,
+        startTime: o.startTime,
+        endTime: o.endTime,
+        classId: cls.id,
+        courseId: cls.courseId,
+        tutorId: cls.tutorId,
+        kind: cls.kind,
+        sessionKind: o.kind,
+        lessonNo: nos.get(o.date) ?? 0,
+        topic: topicKey.get(o.date) ?? null,
+        className: classDisplayName({ courseName: cls.course.name, tutorName: cls.tutor?.name }),
+        courseName: cls.course.name,
+        tutorName: cls.tutor?.name ?? null,
+      });
+    }
+  }
+  const ranked = rankMakeupCandidates(
+    {
+      date: input.originalDate,
+      classId: enrollment.courseClass.id,
+      courseId: enrollment.courseId,
+      tutorId: enrollment.courseClass.tutorId,
+      lessonNo: original.lessonNo,
+      topic: original.topic,
+    },
+    raw,
+  );
+  const extra = new Map(raw.map((r) => [`${r.classId}|${r.date}|${r.startTime}`, r]));
+  for (const slot of ranked) {
+    const more = extra.get(`${slot.classId}|${slot.date}|${slot.startTime}`);
+    candidates.push({
+      ...slot,
+      className: more?.className ?? slot.classId,
+      courseName: more?.courseName ?? "",
+      tutorName: more?.tutorName ?? null,
+    });
+  }
+  return candidates;
+}
+
+async function autoScheduleMakeupAfterLeave(input: {
+  companyId: string;
+  userId: string;
+  enrollmentId: string;
+  originalDate: string;
+  ip?: string | null;
+}) {
+  const existing = await prisma.makeupLesson.findFirst({
+    where: {
+      companyId: input.companyId,
+      enrollmentId: input.enrollmentId,
+      originalDate: parseDateKey(input.originalDate, "originalDate"),
+      status: "scheduled",
+    },
+  });
+  if (existing) return existing;
+  const slots = await suggestMakeupSlots(input);
+  const first = slots[0];
+  if (!first) return null;
+  return scheduleMakeup({
+    companyId: input.companyId,
+    userId: input.userId,
+    enrollmentId: input.enrollmentId,
+    originalDate: input.originalDate,
+    makeupDate: first.date,
+    classId: first.classId,
+    remark: `自動補堂：${first.reason}`,
+  });
+}
+
+export async function rescheduleMakeup(input: {
+  companyId: string;
+  userId: string;
+  makeupId: string;
+  makeupDate: string;
+  classId?: string | null;
+  ip?: string | null;
+}) {
+  const makeup = await prisma.makeupLesson.findFirst({
+    where: { id: input.makeupId, companyId: input.companyId },
+  });
+  if (!makeup) throw new EducationError("NOT_FOUND", "找不到補堂紀錄");
+  if (makeup.status !== "scheduled") {
+    throw new EducationError("INVALID_STATUS", `補堂狀態唔係 scheduled（${makeup.status}）`);
+  }
+  if (!makeup.originalDate) throw new EducationError("VALIDATION", "冇原堂日期，未能改建議補堂");
+  const originalDate = dateKeyOfUtc(makeup.originalDate);
+  const slots = await suggestMakeupSlots({
+    companyId: input.companyId,
+    enrollmentId: makeup.enrollmentId,
+    originalDate,
+    ignoreMakeupId: makeup.id,
+  });
+  const hit = slots.find(
+    (s) => s.date === input.makeupDate && (!input.classId || s.classId === input.classId),
+  );
+  if (!hit) throw new EducationError("VALIDATION", "呢日唔喺補堂建議入面，請揀建議日子");
+  await assertMakeupSlotFree({
+    companyId: input.companyId,
+    studentId: makeup.studentId,
+    classId: hit.classId,
+    date: input.makeupDate,
+    ignoreMakeupId: makeup.id,
+  });
+  const updated = await prisma.makeupLesson.update({
+    where: { id: makeup.id },
+    data: {
+      makeupDate: parseDateKey(input.makeupDate, "makeupDate"),
+      classId: hit.classId,
+      remark: `改補堂：${hit.reason}`,
+    },
+    include: { student: true, enrollment: true },
+  });
+  await prisma.auditLog.create({
+    data: {
+      companyId: input.companyId,
+      userId: input.userId,
+      action: "EDUCATION_MAKEUP_RESCHEDULE",
+      entity: "MakeupLesson",
+      entityId: makeup.id,
+      details: { from: dateKeyOfUtc(makeup.makeupDate), to: input.makeupDate, classId: hit.classId },
+      ip: input.ip ?? null,
+    },
+  });
+  return updated;
 }
 
 // ============================================================
@@ -4764,6 +5851,7 @@ export type ProjectedOccurrence = {
   classCode: string;
   className: string;
   courseName: string;
+  tutorId: string | null;
   tutorName: string | null;
   room: string | null;
 };
@@ -4796,7 +5884,7 @@ export async function projectClassOccurrences(input: {
   const toKey = dateKeyOfUtc(input.to);
   if (fromKey > toKey) return [];
   const spanDays = Math.floor((input.to.getTime() - input.from.getTime()) / 86_400_000) + 1;
-  if (spanDays > 400) throw new EducationError("VALIDATION", "日期範圍太大（最多 400 日）");
+  if (spanDays > 1200) throw new EducationError("VALIDATION", "日期範圍太大（最多 1200 日）");
 
   const [classes, exceptions, extras] = await Promise.all([
     prisma.courseClass.findMany({
@@ -4871,8 +5959,9 @@ export async function projectClassOccurrences(input: {
           classCode: cls.code,
           className: cls.name,
           courseName: cls.course.name,
+          tutorId: cls.tutorId,
           tutorName: cls.tutor?.name ?? null,
-          room: cls.room,
+          room: resolveRoom(schedule.room, cls.room),
         });
       }
     }
@@ -4891,8 +5980,9 @@ export async function projectClassOccurrences(input: {
         classCode: info.cls.code,
         className: info.cls.name,
         courseName: info.cls.course.name,
+        tutorId: info.cls.tutorId,
         tutorName: info.cls.tutor?.name ?? null,
-        room: info.cls.room,
+        room: resolveRoom(info.schedule.room, info.cls.room),
       });
     }
 
@@ -4910,8 +6000,9 @@ export async function projectClassOccurrences(input: {
         classCode: cls.code,
         className: cls.name,
         courseName: cls.course.name,
+        tutorId: cls.tutorId,
         tutorName: cls.tutor?.name ?? null,
-        room: cls.room,
+        room: resolveRoom(cls.schedules[0]?.room, cls.room),
       });
     }
   }
@@ -6313,6 +7404,39 @@ async function notifyReceiptConfirmed(input: {
 }
 
 // ---------- 通知 CRUD / 逾期催繳 ----------
+
+export async function queueClassReminders(input: {
+  companyId: string;
+  userId: string;
+  classRef: string;
+  sessionDate: string;
+}) {
+  const klass = await resolveClassRef(input.companyId, input.classRef);
+  const enrollments = await prisma.enrollment.findMany({
+    where: { companyId: input.companyId, classId: klass.id, status: "ACTIVE" },
+    include: { student: true, guardian: true, course: true },
+  });
+  const created = [];
+  for (const enrollment of enrollments) {
+    created.push(
+      await createAndSendNotification({
+        companyId: input.companyId,
+        kind: "CLASS_REMINDER",
+        recipientType: "GUARDIAN",
+        recipientName: enrollment.guardian?.name ?? enrollment.student.name,
+        recipientEmail: enrollment.guardian?.email ?? null,
+        recipientPhone: enrollment.guardian?.whatsappPhone ?? enrollment.guardian?.phone ?? null,
+        studentId: enrollment.studentId,
+        guardianId: enrollment.guardianId,
+        enrollmentId: enrollment.id,
+        subject: `上堂提醒 ${klass.code} ${input.sessionDate}`,
+        body: `${enrollment.student.name} ${input.sessionDate} 有堂：${enrollment.course.name}（${klass.name}）`,
+        createdById: input.userId,
+      }),
+    );
+  }
+  return { created };
+}
 
 export async function listNotifications(
   companyId: string,

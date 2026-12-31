@@ -5,6 +5,7 @@ import { trpc } from "@/lib/trpc/client";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/icons";
 import { formatDate, formatMoney, friendlyError } from "@/lib/display";
+import { CLASS_ROOMS, canonicalizeRoom, classDisplayName } from "@/lib/class-timetable";
 import {
   ErrorNote,
   Field,
@@ -52,6 +53,7 @@ type ClassRow = {
   name: string;
   tutorId: string | null;
   room: string | null;
+  kind?: string | null;
   capacity: number | null;
   startDate: Date | string | null;
   endDate: Date | string | null;
@@ -318,6 +320,7 @@ function WeeklyScheduleEditor({
         weekday: row.weekday,
         startTime: row.startTime,
         endTime: row.endTime,
+        room: cls.room,
       });
       setNewRows((rows) => rows.filter((_, i) => i !== index));
       return `➕ 已新增每週時間：${WEEKDAY_LABEL[row.weekday]} ${row.startTime}–${row.endTime}`;
@@ -504,7 +507,8 @@ function ClassEditRow({
   const [name, setName] = useState(cls.name);
   const [code, setCode] = useState(cls.code);
   const [tutorId, setTutorId] = useState(cls.tutorId ?? "");
-  const [room, setRoom] = useState(cls.room ?? "");
+  const [room, setRoom] = useState(canonicalizeRoom(cls.room) ?? "Room 1");
+  const [kind, setKind] = useState(cls.kind === "practice" ? "practice" : "regular");
   const [capacity, setCapacity] = useState(cls.capacity ? String(cls.capacity) : "");
   const [startDate, setStartDate] = useState(dateInputValue(cls.startDate));
   const [endDate, setEndDate] = useState(dateInputValue(cls.endDate));
@@ -528,7 +532,8 @@ function ClassEditRow({
         name: name.trim(),
         code: toNullable(code),
         tutorId: toNullable(tutorId),
-        room: toNullable(room),
+        room,
+        kind: kind as "regular" | "practice",
         capacity: capacity.trim() ? Number(capacity) : null,
         startDate: toNullable(startDate),
         endDate: toNullable(endDate),
@@ -582,8 +587,25 @@ function ClassEditRow({
             ))}
           </select>
         </Field>
-        <Field label="🚪 房間／地點">
-          <input className={inputClass} value={room} onChange={(e) => setRoom(e.target.value)} />
+        <Field label="🚪 房間">
+          <select
+            className={inputClass}
+            value={room}
+            onChange={(e) => setRoom(e.target.value as (typeof CLASS_ROOMS)[number])}
+            required
+          >
+            {CLASS_ROOMS.map((r) => (
+              <option key={r} value={r}>
+                {r}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="班別類型">
+          <select className={inputClass} value={kind} onChange={(e) => setKind(e.target.value)}>
+            <option value="regular">恆常／暑期</option>
+            <option value="practice">操卷班</option>
+          </select>
         </Field>
         <Field label="👥 名額">
           <input className={inputClass} type="number" min={1} value={capacity} onChange={(e) => setCapacity(e.target.value)} />
@@ -644,7 +666,8 @@ export function CoursesManager() {
   const [kName, setKName] = useState("");
   const [kCode, setKCode] = useState("");
   const [kTutorId, setKTutorId] = useState("");
-  const [kRoom, setKRoom] = useState("");
+  const [kRoom, setKRoom] = useState<(typeof CLASS_ROOMS)[number]>("Room 1");
+  const [kKind, setKKind] = useState<"regular" | "practice">("regular");
   const [kCapacity, setKCapacity] = useState("");
   const [kStartDate, setKStartDate] = useState("");
   const [kEndDate, setKEndDate] = useState("");
@@ -723,13 +746,18 @@ export function CoursesManager() {
       setClassError("請填班別名稱");
       return;
     }
+    if (!kRoom) {
+      setClassError("請選擇課室（Room 1 / Room 2 / Room 3）");
+      return;
+    }
     try {
       const res = await createClassM.mutateAsync({
         courseId: kCourseId,
         name: kName.trim(),
         code: toNullable(kCode),
         tutorId: toNullable(kTutorId),
-        room: toNullable(kRoom),
+        room: kRoom,
+        kind: kKind,
         capacity: kCapacity.trim() ? Number(kCapacity) : null,
         startDate: toNullable(kStartDate),
         endDate: toNullable(kEndDate),
@@ -739,7 +767,8 @@ export function CoursesManager() {
       setKName("");
       setKCode("");
       setKTutorId("");
-      setKRoom("");
+      setKRoom("Room 1");
+      setKKind("regular");
       setKCapacity("");
       setKStartDate("");
       setKEndDate("");
@@ -986,8 +1015,29 @@ export function CoursesManager() {
               ))}
             </select>
           </Field>
-          <Field label="🚪 房間／地點">
-            <input className={inputClass} value={kRoom} onChange={(e) => setKRoom(e.target.value)} placeholder="例如：1 號課室" />
+          <Field label="🚪 房間">
+            <select
+              className={inputClass}
+              value={kRoom}
+              onChange={(e) => setKRoom(e.target.value as (typeof CLASS_ROOMS)[number])}
+              required
+            >
+              {CLASS_ROOMS.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="班別類型">
+            <select
+              className={inputClass}
+              value={kKind}
+              onChange={(e) => setKKind(e.target.value as "regular" | "practice")}
+            >
+              <option value="regular">恆常／暑期</option>
+              <option value="practice">操卷班</option>
+            </select>
           </Field>
           <Field label="👥 名額">
             <input className={inputClass} type="number" min={1} value={kCapacity} onChange={(e) => setKCapacity(e.target.value)} placeholder="例如：12" />
@@ -1103,7 +1153,10 @@ export function CoursesManager() {
                     <Fragment key={k.id}>
                       <tr className="border-b border-slate-100">
                         <td className="px-4 py-2 font-mono text-xs">{k.code}</td>
-                        <td className="px-4 py-2 font-medium text-slate-900">{k.name}</td>
+                        <td className="px-4 py-2 font-medium text-slate-900">
+                          {classDisplayName({ courseName: k.course.name, tutorName: k.tutor?.name })}
+                          {k.kind === "practice" ? " · 操卷班" : ""}
+                        </td>
                         <td className="px-4 py-2 text-xs text-slate-600">
                           {k.course.code} · {k.course.name}
                         </td>

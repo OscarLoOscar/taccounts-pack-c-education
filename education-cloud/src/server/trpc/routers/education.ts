@@ -50,6 +50,7 @@ import {
   listEnrollments,
   listExtraSessions,
   listGuardians,
+  listMonthLessons,
   listScheduleExceptions,
   listMakeups,
   listNotifications,
@@ -67,8 +68,10 @@ import {
   reorderTutors,
   revokeParentAccessToken,
   revokeTutorAccessToken,
+  rescheduleMakeup,
   scheduleMakeup,
   sendNotificationNow,
+  suggestMakeupSlots,
   setPrimaryGuardian,
   unlinkGuardianFromStudent,
   updateClassSchedule,
@@ -76,6 +79,7 @@ import {
   updateCourseClass,
   updateEnrollment,
   updateExtraSession,
+  upsertLessonTopic,
   updateGuardian,
   updateMakeupStatus,
   updateScheduleException,
@@ -541,6 +545,7 @@ export const educationRouter = router({
           code: z.string().max(30).nullable().optional(),
           tutorId: z.string().nullable().optional(),
           room: z.string().max(100).nullable().optional(),
+          kind: z.enum(["regular", "practice"]).nullable().optional(),
           capacity: z.number().int().min(1).max(1000).nullable().optional(),
           startDate: DATE.nullable().optional(),
           endDate: DATE.nullable().optional(),
@@ -550,6 +555,7 @@ export const educationRouter = router({
                 weekday: z.number().int().min(0).max(6),
                 startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
                 endTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+                room: z.string().max(100).nullable().optional(),
               }),
             )
             .max(30)
@@ -578,6 +584,7 @@ export const educationRouter = router({
           name: z.string().min(1).max(200).optional(),
           tutorId: z.string().min(1).nullable().optional(),
           room: z.string().max(100).nullable().optional(),
+          kind: z.enum(["regular", "practice"]).nullable().optional(),
           capacity: z.number().int().min(1).max(1000).nullable().optional(),
           startDate: DATE.nullable().optional(),
           endDate: DATE.nullable().optional(),
@@ -663,6 +670,8 @@ export const educationRouter = router({
           weekday: WEEKDAY,
           startTime: TIME,
           endTime: TIME,
+          room: z.string().max(100).nullable().optional(),
+          tutorId: z.string().min(1).nullable().optional(),
         }),
       )
       .mutation(async ({ ctx, input }) => {
@@ -675,6 +684,8 @@ export const educationRouter = router({
             weekday: input.weekday,
             startTime: input.startTime,
             endTime: input.endTime,
+            room: input.room,
+            tutorId: input.tutorId,
             ip: ctx.ip,
           });
           return { schedule };
@@ -689,6 +700,8 @@ export const educationRouter = router({
           weekday: WEEKDAY,
           startTime: TIME,
           endTime: TIME,
+          room: z.string().max(100).nullable().optional(),
+          tutorId: z.string().min(1).nullable().optional(),
         }),
       )
       .mutation(async ({ ctx, input }) => {
@@ -701,6 +714,8 @@ export const educationRouter = router({
             weekday: input.weekday,
             startTime: input.startTime,
             endTime: input.endTime,
+            room: input.room,
+            tutorId: input.tutorId,
             ip: ctx.ip,
           });
           return { schedule };
@@ -717,6 +732,40 @@ export const educationRouter = router({
             companyId,
             userId: ctx.session.user.id,
             scheduleId: input.scheduleId,
+            ip: ctx.ip,
+          });
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+  }),
+
+  lesson: router({
+    list: authed
+      .input(z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }))
+      .query(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return { lessons: await listMonthLessons(companyId, input.month) };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    upsertTopic: authed
+      .input(
+        z.object({
+          classId: z.string().min(1),
+          date: DATE,
+          topic: z.string().max(200).nullable(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return await upsertLessonTopic({
+            companyId,
+            userId: ctx.session.user.id,
+            ...input,
             ip: ctx.ip,
           });
         } catch (e) {
@@ -1262,6 +1311,22 @@ export const educationRouter = router({
         const companyId = requireCompany(ctx.session.activeCompanyId);
         return { makeups: await listMakeups(companyId, input ?? {}) };
       }),
+    suggest: authed
+      .input(
+        z.object({
+          enrollmentId: z.string().min(1),
+          originalDate: DATE,
+          ignoreMakeupId: z.string().optional(),
+        }),
+      )
+      .query(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          return { slots: await suggestMakeupSlots({ companyId, ...input }) };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
     schedule: authed
       .input(
         z.object({
@@ -1280,6 +1345,30 @@ export const educationRouter = router({
             companyId,
             userId: ctx.session.user.id,
             ...input,
+          });
+          return { makeup };
+        } catch (e) {
+          mapError(e);
+        }
+      }),
+    reschedule: authed
+      .input(
+        z.object({
+          id: z.string().min(1),
+          makeupDate: DATE,
+          classId: z.string().nullable().optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const companyId = requireCompany(ctx.session.activeCompanyId);
+        try {
+          const makeup = await rescheduleMakeup({
+            companyId,
+            userId: ctx.session.user.id,
+            makeupId: input.id,
+            makeupDate: input.makeupDate,
+            classId: input.classId,
+            ip: ctx.ip,
           });
           return { makeup };
         } catch (e) {

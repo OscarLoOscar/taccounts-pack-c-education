@@ -161,6 +161,7 @@ model Company {
   courses            Course[]
   courseClasses      CourseClass[]
   classSchedules     ClassSchedule[]
+  classLessonTopics  ClassLessonTopic[]
   enrollments        Enrollment[]
   tuitionInvoices    TuitionInvoice[]
   tuitionReceipts    TuitionReceipt[]
@@ -814,6 +815,8 @@ model CourseClass {
   startDate     DateTime?       @db.Date
   endDate       DateTime?       @db.Date
   status        String          @default("active")
+  /// regular = 恆常／暑期同一套堂；practice = 操卷班
+  kind          String          @default("regular")
   sortOrder     Int             @default(0)
   company       Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
   course        Course          @relation(fields: [courseId], references: [id], onDelete: Restrict)
@@ -821,6 +824,7 @@ model CourseClass {
   schedules     ClassSchedule[]
   extraSessions ExtraSession[]
   enrollments   Enrollment[]
+  lessonTopics  ClassLessonTopic[]
   createdAt     DateTime        @default(now())
   updatedAt     DateTime        @updatedAt
 
@@ -837,6 +841,8 @@ model ClassSchedule {
   weekday     Int
   startTime   String
   endTime     String
+  /// Room 1 / Room 2 / Room 3；空就沿用班別 room
+  room        String?
   company     Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
   courseClass CourseClass         @relation(fields: [classId], references: [id], onDelete: Cascade)
   exceptions  ScheduleException[]
@@ -845,6 +851,23 @@ model ClassSchedule {
   @@index([companyId])
   @@index([classId])
   @@map("class_schedules")
+}
+
+/// 每堂課題名。第幾堂由該班上課日期次序計，唔存呢度。
+model ClassLessonTopic {
+  id        String      @id @default(cuid())
+  companyId String
+  classId   String
+  date      DateTime    @db.Date
+  topic     String
+  company   Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  class     CourseClass @relation(fields: [classId], references: [id], onDelete: Cascade)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  @@unique([classId, date])
+  @@index([companyId, date])
+  @@map("class_lesson_topics")
 }
 
 model Enrollment {
@@ -929,6 +952,7 @@ model TuitionReceipt {
   sourceFilename   String?
   sourceSha256     String?
   sourceMimeType   String?
+  sourceDropboxPath String?
   sourceContent    Bytes?
   extractedJson    Json?
   matchMethod      String               @default("none")

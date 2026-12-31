@@ -975,6 +975,55 @@ export function registerEducation(program: Command): void {
     );
 
   receipt
+    .command('cloud-ingest')
+    .description('OCR 收據並寫入 cloud Postgres（自動對單／入帳）')
+    .requiredOption('--file <path>', 'Receipt image / PDF')
+    .option('--ocr-json <path>', 'Pre-extracted OCR JSON (offline/testing)')
+    .option('--json')
+    .action(async (options: { file: string; ocrJson?: string; json?: boolean }) => {
+      try {
+        const { cloudSubmitReceipt } = await import(
+          '../bridge/router/lib/cloud-education.ts'
+        );
+        let extraction: {
+          amount_cents?: number;
+          payment_date?: string | null;
+          payer?: string | null;
+          student_name?: string | null;
+          bank_reference?: string | null;
+          invoice_number?: string | null;
+        };
+        let visionText: string | null = null;
+        if (options.ocrJson) {
+          extraction = JSON.parse(fs.readFileSync(options.ocrJson, 'utf8')) as typeof extraction;
+        } else {
+          const { ocrReceiptWithModels } = await import('../ocr/ollama.ts');
+          const ocr = await ocrReceiptWithModels(options.file);
+          extraction = ocr.extraction;
+          visionText = ocr.visionText ?? null;
+        }
+        const result = await cloudSubmitReceipt({
+          imagePath: options.file,
+          extraction: {
+            amount_cents: extraction.amount_cents ?? 0,
+            payment_date: extraction.payment_date ?? null,
+            payer: extraction.payer ?? null,
+            student_name: extraction.student_name ?? null,
+            bank_reference: extraction.bank_reference ?? null,
+            invoice_number: extraction.invoice_number ?? null,
+            raw_text: visionText,
+          },
+          visionText,
+        });
+        if (printJson(result, options.json)) return;
+        const receipt = (result.receipt ?? {}) as { id?: string; status?: string };
+        console.log(`Cloud receipt ${receipt.id} [${receipt.status}]`);
+      } finally {
+        await closeTesseract();
+      }
+    });
+
+  receipt
     .command('list')
     .description('收據核對清單')
     .requiredOption('--company <code>')

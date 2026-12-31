@@ -24,7 +24,10 @@ async function handle(req: NextRequest, routeCtx: RouteCtx): Promise<Response> {
     const { path } = await routeCtx.params;
     const segments = path ?? [];
 
-    const maxBody = segments[0] === "documents" ? DOCUMENT_MAX_BODY : DEFAULT_MAX_BODY;
+    const maxBody =
+      segments[0] === "documents" || (segments[0] === "education" && segments[1] === "receipts")
+        ? DOCUMENT_MAX_BODY
+        : DEFAULT_MAX_BODY;
     const contentLength = Number(req.headers.get("content-length") ?? "0");
     if (Number.isFinite(contentLength) && contentLength > maxBody) {
       throw new IntegrationError(413, "PAYLOAD_TOO_LARGE", "請求 body 過大");
