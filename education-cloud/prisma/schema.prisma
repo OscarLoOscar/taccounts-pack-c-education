@@ -596,6 +596,7 @@ model TradeDocument {
   @@index([companyId, docType, issueDate])
   @@index([companyId, partyId])
   @@index([companyId, status])
+  @@index([companyId, sourceId])
   @@map("trade_documents")
 }
 
